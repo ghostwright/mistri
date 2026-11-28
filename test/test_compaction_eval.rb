@@ -29,7 +29,7 @@ class TestCompactionEval < Minitest::Test
     assert_equal "FINAL", latest[:dedupe]
     assert_equal "Thursday 15:00 ET", latest[:cutoff]
     assert_equal "Friday 17:00 ET", SCENARIO.latest(through: 0)[:cutoff]
-    refute_equal SCENARIO.digest, CompactionEval::Scenario["account_research"].digest
+    refute_equal SCENARIO.digest, CompactionEval::Scenario["equipment_order"].digest
   end
 
   def test_a_changed_fact_probes_for_its_latest_value_and_its_own_question
@@ -113,7 +113,8 @@ class TestCompactionEval < Minitest::Test
   def test_the_runner_measures_probes_continuation_and_cost_from_the_compacted_context
     scripted = ScriptedModel.new(known: %w[FIN-2831 payouts_ledger 5433], continuation: ARGUMENTS)
     landed = []
-    runner = CompactionEval::Runner.new(models: ["scripted"], scenarios: ["ledger_export"],
+    runner = CompactionEval::Runner.new(summary: "text",
+                                        models: ["scripted"], scenarios: ["ledger_export"],
                                         sizes: ["S"], provider_for: ->(_) { scripted },
                                         io: StringIO.new, judge: nil,
                                         on_row: ->(row) { landed << row })
@@ -135,15 +136,64 @@ class TestCompactionEval < Minitest::Test
     assert_equal SCENARIO.digest, row[:scenario_digest]
     assert_nil row[:judge]
     assert_includes CompactionEval::Report.markdown(rows),
-                    "| scripted | ledger_export | S | compacted |"
+                    "| scripted | ledger_export | S | compacted (text) |"
+  end
+
+  def test_an_agent_s_own_summary_repeats_the_conversation_and_the_judge_reads_it
+    model = AgentModel.new(known: %w[FIN-2831 5433], continuation: ARGUMENTS)
+    judge = Mistri::Providers::Fake.new(turns: [{ text: VERDICT }])
+    providers = { "agent" => model, "gpt-6.2-astra" => judge }
+    runner = CompactionEval::Runner.new(summary: "own", models: ["agent"],
+                                        scenarios: ["ledger_export"], sizes: ["S"],
+                                        provider_for: ->(m) { providers.fetch(m) },
+                                        io: StringIO.new)
+
+    row = runner.run.first
+    asked = model.requests.first
+
+    assert_equal %w[own gem], [row[:summary], row.dig(:compactions, 0, :written_by)]
+    assert_equal CompactionEval::Summaries::AGENT_SYSTEM, asked[:system]
+    assert_operator asked[:tools].length, :>=, 2
+    assert asked[:messages].last.text.start_with?(Mistri::Compactor::CLOSING_CHECKPOINT_PROMPT)
+    assert_includes judge.requests.first[:messages].first.text, "<conversation>\nUSER:"
+    assert_operator row[:literal_recall], :>, 0
+    assert_includes CompactionEval::Report.markdown([row]), "| S | compacted (own) |"
+  end
+
+  def test_a_provider_s_sealed_compaction_has_no_judge_and_no_literal_recall
+    model = SealingModel.new(known: %w[FIN-2831], continuation: ARGUMENTS)
+    judge = Mistri::Providers::Fake.new(turns: [{ text: VERDICT }])
+    providers = { "sealing" => model, "gpt-6.2-astra" => judge }
+    runner = CompactionEval::Runner.new(models: ["sealing"], scenarios: ["ledger_export"],
+                                        sizes: ["S"], provider_for: ->(m) { providers.fetch(m) },
+                                        io: StringIO.new)
+
+    row = runner.run.first
+
+    assert_equal %w[provider provider], [row[:summary], row.dig(:compactions, 0, :written_by)]
+    assert_equal 0, row.dig(:compactions, 0, :summary_tokens)
+    assert_nil row[:literal_recall]
+    assert_nil row[:judge]
+    assert_empty judge.requests
+    assert_equal(1, row[:probes].count { |probe| probe[:pass] })
+    assert_includes CompactionEval::Report.markdown([row]), "| S | compacted |"
+  end
+
+  def test_an_unknown_way_to_make_a_summary_is_refused
+    error = assert_raises(ArgumentError) do
+      CompactionEval::Runner.new(models: [], scenarios: [], sizes: [], summary: "none")
+    end
+
+    assert_includes error.message, "provider, own, text"
   end
 
   def test_a_fixed_reader_answers_the_probes_and_the_judge_audits_the_summary
     summarizer = ScriptedModel.new(known: %w[FIN-2831], continuation: ARGUMENTS)
     reader = ScriptedModel.new(known: %w[FIN-2831 5433], continuation: ARGUMENTS)
     judge = Mistri::Providers::Fake.new(turns: [{ text: VERDICT }])
-    providers = { "summarizer" => summarizer, "reader" => reader, "gpt-6-astra" => judge }
-    runner = CompactionEval::Runner.new(models: ["summarizer"], scenarios: ["ledger_export"],
+    providers = { "summarizer" => summarizer, "reader" => reader, "gpt-6.2-astra" => judge }
+    runner = CompactionEval::Runner.new(summary: "text",
+                                        models: ["summarizer"], scenarios: ["ledger_export"],
                                         sizes: ["S"], provider_for: ->(m) { providers.fetch(m) },
                                         io: StringIO.new, reader: "reader")
 
@@ -153,7 +203,7 @@ class TestCompactionEval < Minitest::Test
     assert_operator reader.requests.length, :>, 1, "the reader answers every probe"
     assert_equal "reader", row[:reader]
     assert_equal(2, row[:probes].count { |probe| probe[:pass] })
-    assert_equal "gpt-6-astra", row.dig(:judge, :model)
+    assert_equal "gpt-6.2-astra", row.dig(:judge, :model)
     assert_equal 1, row.dig(:judge, :unsupported)
     assert_equal 4, row.dig(:judge, :resumability)
     assert_equal "the cutoff is Monday", row.dig(:judge, :claims, 0, "claim")
@@ -165,12 +215,12 @@ class TestCompactionEval < Minitest::Test
   end
 
   def test_astra_is_never_its_own_judge
-    runner = CompactionEval::Runner.new(models: [], scenarios: [], sizes: [])
+    runner = CompactionEval::Runner.new(summary: "text", models: [], scenarios: [], sizes: [])
 
-    assert_equal "gpt-6-astra", runner.send(:judge_for, "claude-sonnet-5")
-    assert_equal "gpt-5.6-sol", runner.send(:judge_for, "gpt-6-astra")
+    assert_equal "gpt-6.2-astra", runner.send(:judge_for, "claude-sonnet-5")
+    assert_equal "gpt-6.2-sol", runner.send(:judge_for, "gpt-6.2-astra")
     assert_equal "claude-opus-5",
-                 CompactionEval::Runner.new(models: [], scenarios: [], sizes: [],
+                 CompactionEval::Runner.new(summary: "text", models: [], scenarios: [], sizes: [],
                                             judge: "claude-opus-5").send(:judge_for, "x")
   end
 
@@ -182,7 +232,7 @@ class TestCompactionEval < Minitest::Test
                        answer: "FIN-2831", reply: "FIN-2831" }],
             continuation: { success: true, called: true, matched: ["a"], status: "completed",
                             cost: 0.1, expected: { "a" => "x" }, actual: { "a" => "x" } },
-            judge: { model: "gpt-6-astra", unsupported: 1, resumability: 4, status: "completed",
+            judge: { model: "gpt-6.2-astra", unsupported: 1, resumability: 4, status: "completed",
                      cost: 0.2, claims: [{ "claim" => "secret" }], rationale: "secret" } }
 
     distilled = CompactionEval::Runner.distill(row)
@@ -352,6 +402,32 @@ class TestCompactionEval < Minitest::Test
   end
 end
 
+# A model that writes its summary when an agent repeats the conversation with
+# the summary prompt after it.
+class AgentModel < TestCompactionEval::ScriptedModel
+  def stream(messages:, system: nil, tools: [], **)
+    closing = Mistri::Compactor::CLOSING_CHECKPOINT_PROMPT
+    return super unless messages.last.text.to_s.start_with?(closing)
+
+    @requests << { messages: messages, system: system, tools: tools }
+    summary
+  end
+end
+
+# A provider that compacts itself and returns a block nobody can read.
+class SealingModel < TestCompactionEval::ScriptedModel
+  def compacts? = true
+
+  def stream(messages:, system: nil, tools: [], **options)
+    return super unless options[:compaction]
+
+    @requests << { messages: messages, system: system, tools: tools }
+    sealed = Mistri::Content::Compaction.new(provider: :fake, data: { "id" => "cmp_1" })
+    Mistri::Message.assistant(content: [sealed], stop_reason: :stop, model: model,
+                              provider: :fake, usage: priced(900, 30))
+  end
+end
+
 # The parts of the eval that only a paid run exercised so far: every filler
 # shape and generator, the runner's failure paths, baselines and folds, and the
 # command-line wiring. Hermetic, with scripted providers.
@@ -375,7 +451,7 @@ class TestCompactionEvalPaths < Minitest::Test
                                                                                      seed: 1)
     session.append_segment(session.build, 1)
 
-    assert_raises(ArgumentError) { CompactionEval::Builder.new(nil, size: "XL", seed: 1) }
+    assert_raises(ArgumentError) { CompactionEval::Builder.new(nil, size: "XXL", seed: 1) }
   end
 
   def test_the_tail_session_holds_only_what_the_cut_keeps
@@ -429,7 +505,8 @@ class TestCompactionEvalPaths < Minitest::Test
 
   def test_a_rejected_compaction_skips_the_row_and_the_report_says_so
     provider = Mistri::Providers::Fake.new(turns: [{ text: "cut", stop_reason: :length }])
-    runner = CompactionEval::Runner.new(models: ["fake"], scenarios: ["incident_debugging"],
+    runner = CompactionEval::Runner.new(summary: "text",
+                                        models: ["fake"], scenarios: ["incident_debugging"],
                                         sizes: ["S"], provider_for: ->(_) { provider },
                                         io: StringIO.new, judge: nil)
 
@@ -444,7 +521,8 @@ class TestCompactionEvalPaths < Minitest::Test
 
   def test_baselines_and_folds_measure_the_full_history_the_tail_and_later_segments
     scripted = Scripted.new
-    runner = CompactionEval::Runner.new(models: ["scripted"], scenarios: ["account_research"],
+    runner = CompactionEval::Runner.new(summary: "text",
+                                        models: ["scripted"], scenarios: ["equipment_order"],
                                         sizes: ["S"], provider_for: ->(_) { scripted },
                                         io: StringIO.new, judge: nil, folds: true, baselines: true)
 
@@ -458,15 +536,16 @@ class TestCompactionEvalPaths < Minitest::Test
     assert_nil tail[:compactions]
     assert_equal 18, compacted[:probes].length
     assert_includes CompactionEval::Report.markdown(rows),
-                    "| scripted | account_research | S | tail |"
+                    "| scripted | equipment_order | S | tail |"
   end
 
   def test_transient_probe_errors_are_retried_and_judge_failures_are_recorded
     flaky = Scripted.new(errors_before_answer: 1)
     broken_judge = Mistri::Providers::Fake.new
     broken_judge.define_singleton_method(:stream) { |**| raise IOError, "judge unreachable" }
-    providers = { "scripted" => flaky, "gpt-6-astra" => broken_judge }
-    runner = CompactionEval::Runner.new(models: ["scripted"], scenarios: ["ledger_export"],
+    providers = { "scripted" => flaky, "gpt-6.2-astra" => broken_judge }
+    runner = CompactionEval::Runner.new(summary: "text",
+                                        models: ["scripted"], scenarios: ["ledger_export"],
                                         sizes: ["S"], provider_for: ->(m) { providers.fetch(m) },
                                         io: StringIO.new, pause: 0)
 
@@ -479,7 +558,8 @@ class TestCompactionEvalPaths < Minitest::Test
     assert_in_delta 0.000201, retried_probe[:cost], 0.000001, "both attempts are paid for"
 
     unpriced = Scripted.new(errors_before_answer: 1, error_usage: nil)
-    unknown = CompactionEval::Runner.new(models: ["scripted"], scenarios: ["ledger_export"],
+    unknown = CompactionEval::Runner.new(summary: "text",
+                                         models: ["scripted"], scenarios: ["ledger_export"],
                                          sizes: ["S"], provider_for: ->(_) { unpriced },
                                          io: StringIO.new, judge: nil, pause: 0).run.first
 
@@ -545,13 +625,13 @@ class TestCompactionEvalPaths < Minitest::Test
 
       printed = capture_io do
         cli.start(["run", "--models", "scripted", "--scenarios", "ledger_export", "--sizes", "S",
-                   "--no-judge", "--prompts", prompts, "--out", out])
+                   "--summary", "text", "--no-judge", "--prompts", prompts, "--out", out])
       end.first
 
       assert_equal "from-file", ENV.fetch("EVAL_TEST_KEY")
       assert_equal 1, File.readlines(out).length
       assert_path_exists out.sub(".jsonl", ".md")
-      assert_includes printed, "| scripted | ledger_export | S | compacted |"
+      assert_includes printed, "| scripted | ledger_export | S | compacted (text) |"
       assert_match(%r{tmp/compaction-eval/\d{8}T\d{6}Z-\h+\.jsonl\z}, cli.send(:default_out))
     ensure
       ENV.delete("EVAL_TEST_KEY")
@@ -562,7 +642,8 @@ class TestCompactionEvalPaths < Minitest::Test
   end
 
   def test_an_unknown_model_fails_before_any_request_and_a_broken_reader_is_recorded
-    runner = CompactionEval::Runner.new(models: ["no-such-model"], scenarios: ["ledger_export"],
+    runner = CompactionEval::Runner.new(summary: "text",
+                                        models: ["no-such-model"], scenarios: ["ledger_export"],
                                         sizes: ["S"], io: StringIO.new, judge: nil)
 
     assert_raises(Mistri::ConfigurationError) { runner.run }
@@ -575,7 +656,8 @@ class TestCompactionEvalPaths < Minitest::Test
       Mistri::Message.assistant(content: "unknown", stop_reason: :stop)
     end
     providers = { "summarizer" => summarizer, "broken" => broken }
-    row = CompactionEval::Runner.new(models: ["summarizer"], scenarios: ["ledger_export"],
+    row = CompactionEval::Runner.new(summary: "text",
+                                     models: ["summarizer"], scenarios: ["ledger_export"],
                                      sizes: ["S"], provider_for: ->(m) { providers.fetch(m) },
                                      io: StringIO.new, judge: nil, reader: "broken").run.first
 
@@ -674,7 +756,8 @@ class TestCompactionEvalContracts < Minitest::Test
       continuation: TestCompactionEval::ARGUMENTS.merge("replica_port" => "54331/tcp")
     )
     runner = lambda do |model|
-      CompactionEval::Runner.new(models: ["m"], scenarios: ["ledger_export"], sizes: ["S"],
+      CompactionEval::Runner.new(summary: "text",
+                                 models: ["m"], scenarios: ["ledger_export"], sizes: ["S"],
                                  provider_for: ->(_) { model }, io: StringIO.new, judge: nil)
     end
 
@@ -713,8 +796,8 @@ class TestCompactionEvalContracts < Minitest::Test
   end
 
   def test_the_tail_control_is_exactly_what_the_cut_keeps
-    builder = CompactionEval::Builder.new(CompactionEval::Scenario["account_research"], size: "S",
-                                                                                        seed: 1)
+    builder = CompactionEval::Builder.new(CompactionEval::Scenario["equipment_order"], size: "S",
+                                                                                       seed: 1)
     session = builder.build
     tail = builder.tail_session(session).messages
     probe = Mistri::Session.new(store: Mistri::Stores::Memory.new)

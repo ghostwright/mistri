@@ -110,54 +110,53 @@ module CompactionEval
       end
     end
 
-    def activity_json(rng)
+    def catalogue_json(rng)
       lambda do |chars|
         Noise.lines(rng, chars) do |index, random|
-          format('{"id":"act_%<id>06d","at":"%<at>s","type":"%<type>s","actor":"%<actor>s",' \
-                 '"summary":"%<summary>s"}',
+          format('{"sku":"NO-%<id>06d","listed":"%<at>s","kind":"%<kind>s","mount":"%<mount>s",' \
+                 '"stock":"%<stock>s"}',
                  id: 100_000 + index + random.rand(500), at: Noise.stamp(random),
-                 type: %w[email_open page_view webinar_signup meeting][random.rand(4)],
-                 actor: %w[analyst ops-lead sdr unknown][random.rand(4)],
-                 summary: ["viewed pricing page", "opened Q3 newsletter",
-                           "joined roadmap webinar", "no-show on intro call"][random.rand(4)])
+                 kind: %w[objective filter-cube tube-lens adapter][random.rand(4)],
+                 mount: %w[rms m25 m27 m32][random.rand(4)],
+                 stock: ["in stock", "two weeks", "on request", "discontinued"][random.rand(4)])
         end
       end
     end
 
-    def tickets_json(rng)
+    def requests_json(rng)
       lambda do |chars|
         Noise.lines(rng, chars) do |index, random|
-          format('{"ticket":"T-%<id>05d","opened":"%<at>s","subject":"%<subject>s",' \
+          format('{"request":"MR-%<id>05d","opened":"%<at>s","subject":"%<subject>s",' \
                  '"priority":"%<priority>s"}',
                  id: 40_000 + index, at: Noise.stamp(random),
-                 subject: ["theme section not rendering", "app install question",
-                           "shipping zone setup", "invoice copy request"][random.rand(4)],
+                 subject: ["stage drift after warm-up", "lens cleaning due",
+                           "laser alignment check", "software licence renewal"][random.rand(4)],
                  priority: %w[low normal normal high][random.rand(4)])
         end
       end
     end
 
-    def news_json(rng)
+    def notices_json(rng)
       lambda do |chars|
         Noise.lines(rng, chars) do |_index, random|
-          format('{"published":"%<at>s","headline":"%<headline>s","source":"%<source>s"}',
+          format('{"posted":"%<at>s","notice":"%<notice>s","dock":"%<dock>s"}',
                  at: Noise.stamp(random),
-                 headline: ["Launches new wool runner colourway", "Publishes sustainability report",
-                            "Opens pop-up store downtown",
-                            "Names new head of retail"][random.rand(4)],
-                 source: %w[retail-wire trade-daily local-news][random.rand(3)])
+                 notice: ["Gas cylinder exchange", "Freezer service visit",
+                          "Pallet of glassware received",
+                          "Lift out of service for an hour"][random.rand(4)],
+                 dock: %w[north south basement][random.rand(3)])
         end
       end
     end
 
-    def touches_json(rng)
+    def orders_json(rng)
       lambda do |chars|
         Noise.lines(rng, chars) do |_index, random|
-          format('{"at":"%<at>s","channel":"%<channel>s","owner":"account team",' \
+          format('{"at":"%<at>s","kind":"%<kind>s","placed_by":"lab manager",' \
                  '"note":"%<note>s"}',
-                 at: Noise.stamp(random), channel: %w[email call linkedin][random.rand(3)],
-                 note: ["quarterly check-in", "renewal timing", "shared roadmap deck",
-                        "intro to solutions engineer"][random.rand(4)])
+                 at: Noise.stamp(random), kind: %w[consumables service spare][random.rand(3)],
+                 note: ["immersion oil restock", "annual service contract", "cover glass order",
+                        "replacement lamp"][random.rand(4)])
         end
       end
     end

@@ -6,9 +6,9 @@ require "time"
 
 module CompactionEval
   # Runs the matrix: for each model, scenario, and size it builds a session,
-  # compacts it with the real Compactor, then measures what the same model
-  # can still answer and do from the compacted context. Baselines bound the
-  # result: the full history above, the kept tail alone below.
+  # compacts it as an agent does, then measures what the same model can still
+  # answer and do from the compacted context. Baselines bound the result: the
+  # full history above, the kept tail alone below.
   class Runner
     PROBE_SYSTEM = "You are continuing this work. Answer from the conversation so far. Be exact " \
                    "and brief: when the answer is a value, reply with the value only."
@@ -40,31 +40,11 @@ module CompactionEval
     }.freeze
     # The judge never grades its own family's summary: Astra judges everyone,
     # Sol judges Astra.
-    DEFAULT_JUDGE = "gpt-6-astra"
-    JUDGE_FOR_ASTRA = "gpt-5.6-sol"
+    DEFAULT_JUDGE = "gpt-6.2-astra"
+    JUDGE_FOR_ASTRA = "gpt-6.2-sol"
     # One call and a correction or two; a model that keeps sending invalid
     # arguments must not loop on a paid run.
     CONTINUATION_TURNS = 4
-
-    # Keeps what a summarizer was shown, so the judge audits the summary
-    # against the transcript it was written from and nothing else.
-    class Recording
-      attr_reader :transcripts
-
-      def initialize(provider)
-        @provider = provider
-        @transcripts = []
-      end
-
-      def model = @provider.model
-
-      def stream(messages:, system: nil, **, &)
-        if system == Mistri::Compactor::SUMMARIZER_SYSTEM
-          @transcripts << messages.last.text[%r{<conversation>.*</conversation>}m].to_s
-        end
-        @provider.stream(messages: messages, system: system, **, &)
-      end
-    end
 
     attr_reader :rows
 
@@ -74,7 +54,8 @@ module CompactionEval
     # a model id, :auto for the cross-family default, or nil for no judge.
     def initialize(models:, scenarios:, sizes:, repeat: 1, seed: 1, folds: false, baselines: false,
                    provider_for: ->(model) { Mistri.provider(model) }, settings: {}, io: $stderr,
-                   on_row: nil, reader: nil, judge: :auto, pause: 3)
+                   on_row: nil, reader: nil, judge: :auto, pause: 3, summary: "provider")
+      @summary = Summaries.kind(summary)
       @models = models
       @pause = pause
       @scenarios = scenarios.map { |name| name.is_a?(Scenario) ? name : Scenario[name] }
@@ -132,7 +113,7 @@ module CompactionEval
     def compacted_row(model, scenario, size, rep)
       builder = Builder.new(scenario, size: size, seed: @seed + rep)
       session = builder.build
-      recording = Recording.new(provider(model))
+      recording = Summaries::Recording.new(provider(model))
       compactions = [compact(session, builder, recording)]
       last_segment = 0
       if @folds
@@ -162,6 +143,7 @@ module CompactionEval
 
     def base_row(model, scenario, size, rep, mode)
       { model: model, scenario: scenario.name, size: size, rep: rep, mode: mode.to_s,
+        summary: (@summary if mode == :compacted),
         seed: @seed + rep, reader: @reader, folds: @folds ? scenario.segments.length : 1,
         git_sha: self.class.git_sha, prompt_digest: self.class.prompt_digest,
         scenario_digest: scenario.digest(size: size), grader_version: Grader::VERSION,
@@ -169,17 +151,21 @@ module CompactionEval
     end
 
     def compact(session, builder, summarizer)
-      settings = Mistri::Compaction.new(keep_recent: Builder::KEEP_RECENT, **@settings)
+      settings = Mistri::Compaction.new(keep_recent: Builder::KEEP_RECENT,
+                                        native: @summary == "provider", **@settings)
       started = clock
-      result = Mistri::Compactor.call(session: session, provider: summarizer, settings: settings)
+      result = Summaries.make(@summary, session, summarizer, settings)
       raise "nothing to compact: the fixture never crossed a cut" unless result
 
-      kept_from = session.last_compaction.fetch("kept_from")
-      { accepted: true, model: session.last_compaction["model"], kept_from: kept_from,
-        facts_kept: builder.facts_kept(kept_from), tokens_before: result[:tokens_before],
-        tokens_after: result[:tokens_after], output_tokens: result[:usage]&.output,
-        summary_tokens: (result[:summary].length / 4.0).round, cost: cost_of(result[:usage]),
-        elapsed: (clock - started).round(1), summary: result[:summary] }
+      entry = session.last_compaction
+      kept_from = entry.fetch("kept_from")
+      { accepted: true, model: entry["model"], written_by: entry["block"] ? "provider" : "gem",
+        kept_from: kept_from, facts_kept: builder.facts_kept(kept_from),
+        tokens_before: result[:tokens_before], tokens_after: result[:tokens_after],
+        output_tokens: result[:usage]&.output,
+        summary_tokens: (result[:summary].to_s.length / 4.0).round,
+        cost: cost_of(result[:usage]), elapsed: (clock - started).round(1),
+        summary: result[:summary] }
     rescue Mistri::CompactionError => e
       { accepted: false, reason: e.message, cost: cost_of(e.usage),
         elapsed: (clock - started).round(1) }
@@ -189,7 +175,7 @@ module CompactionEval
       probes = scenario.probes(through: last_segment).map do |probe|
         grade(probe, *ask(model, session.messages, probe.question))
       end
-      summary = session.last_compaction&.fetch("summary", "")
+      summary = session.last_compaction&.fetch("summary", nil)
       if summary
         probes.each { |result| result[:literal] = Grader.literal?(summary, result[:answer]) }
       end

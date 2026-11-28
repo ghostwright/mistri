@@ -8,6 +8,7 @@ require_relative "compaction/scenario"
 require_relative "compaction/filler"
 require_relative "compaction/builder"
 require_relative "compaction/grader"
+require_relative "compaction/summaries"
 require_relative "compaction/runner"
 require_relative "compaction/report"
 Dir[File.join(__dir__, "compaction", "scenarios", "*.rb")].each { |path| require path }

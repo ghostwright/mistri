@@ -15,7 +15,7 @@ on:
     inputs:
       models:
         description: comma-separated model ids
-        default: claude-sonnet-5,gpt-5.6-sol,gemini-2.5-flash
+        default: claude-sonnet-5-5,gpt-6.2-sol,gemini-4-hydrogen
       sizes:
         description: comma-separated sizes among S, M, L
         default: S
@@ -49,7 +49,7 @@ jobs:
     steps:
       - id: plan
         env:
-          MODELS: ${{ inputs.models || 'claude-sonnet-5,gpt-5.6-sol,gemini-2.5-flash' }}
+          MODELS: ${{ inputs.models || 'claude-sonnet-5-5,gpt-6.2-sol,gemini-4-hydrogen' }}
         run: echo "models=$(jq -cn --arg m "$MODELS" '$m | split(",")')" >> "$GITHUB_OUTPUT"
 
   eval:
