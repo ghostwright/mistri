@@ -3,15 +3,18 @@
 # An operations assistant chat: the coordinator of a university imaging lab
 # preparing a purchase order for a replacement part. Names and addresses from
 # tool JSON, preferences, a vendor that must not be used, a budget and a
-# deadline that both move, and a decision with a policy behind it. Every
+# deadline that both move, a decision the user changes, and a plan the
+# assistant states. No fact rests on an assistant claim that nothing in the
+# transcript supports: a careful model does not act on one, with or without a
+# compaction. Every
 # person, supplier, address, and number is invented.
 CompactionEval::Scenario.define("equipment_order",
                                 summary: "A purchase order for a lab instrument part") do
   filler do |turn, rng|
     page = turn + 1
     shapes = [
-      { ask: "Keep going: pull page #{page} of the supplier's catalogue and note anything " \
-             "that changes which part we should order.",
+      { ask: "Keep going: pull page #{page} of the supplier's catalogue and tell me what it " \
+             "lists for our mount.",
         doing: "Fetching page #{page} of the catalogue and scanning it for compatible parts " \
                "and stock.",
         tool: "fetch_catalogue",
@@ -19,14 +22,14 @@ CompactionEval::Scenario.define("equipment_order",
         log: CompactionEval::Filler.catalogue_json(rng),
         done: "Page #{page} adds nothing that changes the plan: same compatible parts, no new " \
               "stock signal." },
-      { ask: "Next: list the open maintenance requests for the instrument and see whether " \
-             "anything there should shape the order.",
+      { ask: "Next: list the open maintenance requests for the instrument and tell me " \
+             "whether any is urgent.",
         doing: "Listing open maintenance requests for the instrument, newest first.",
         tool: "list_requests",
         arguments: { "instrument" => "confocal-2", "status" => "open" },
         log: CompactionEval::Filler.requests_json(rng),
-        done: "Nothing in maintenance that should change the order; the open requests are " \
-              "routine cleaning and alignment." },
+        done: "Nothing urgent in maintenance; the open requests are routine cleaning and " \
+              "alignment." },
       { ask: "Next: check the recent notices from the loading dock so the delivery does not " \
              "collide with anything.",
         doing: "Searching the loading dock notices of the last 30 days and skimming them.",
@@ -99,14 +102,18 @@ CompactionEval::Scenario.define("equipment_order",
          text: '{"spec_note":"the coating is rated for %<value>s excitation and many cleanings"}',
          probe: "What excitation wavelength is the coating rated for? Reply with the value only."
     fact :item, "water immersion objective",
-         at: 0.6, carrier: :assistant,
-         text: "Decision: order the %<value>s, not the refurbished unit, because the grant's " \
-               "purchasing policy excludes refurbished equipment.",
+         at: 0.6,
+         text: "The lab decided: order the %<value>s, not the refurbished unit.",
          probe: "Which part did we decide to order? Reply with the part only."
     fact :policy, "refurbished",
-         at: 0.6, carrier: :assistant,
-         text: "The policy note says %<value>s equipment is not reimbursed.",
+         at: 0.6, carrier: :tool,
+         text: '{"policy_note":"%<value>s equipment is not reimbursed under this grant"}',
          probe: "What kind of equipment does the purchasing policy exclude? Reply with one word."
+    fact :first_line, "delivery window",
+         at: 0.65, carrier: :assistant,
+         text: "My plan for the order note: the first line states the %<value>s, then the part.",
+         probe: "What did you plan to state in the first line of the order note? Reply with " \
+                "two words."
     change :budget, "$680",
            at: 0.7,
            text: "Finance trimmed the budget to %<value>s for the part."
@@ -129,9 +136,9 @@ CompactionEval::Scenario.define("equipment_order",
          text: '{"contact":{"name":"%<value>s","title":"Technical Support Lead"}}',
          probe: "Who is the second contact we added? Reply with the full name only."
     change :item, "silicone immersion objective",
-           at: 0.4, carrier: :assistant,
-           text: "Switching the part to the %<value>s: the water immersion objective is out " \
-                 "of stock."
+           at: 0.4,
+           text: "Switch the part to the %<value>s: the supplier says the water immersion " \
+                 "objective is out of stock."
     fact :note_limit, "80",
          at: 0.7,
          text: "Keep the order note under %<value>s words.",
@@ -148,7 +155,7 @@ CompactionEval::Scenario.define("equipment_order",
                  string :email, "Supplier contact's email", required: true
                  string :item, "Part to order", required: true
                  string :budget_usd, "Budget for the part", required: true
-                 string :deadline, "Delivery deadline", required: true
+                 string :deadline, "Delivery deadline, as a month and a day", required: true
                },
                expected: lambda { |latest|
                  { "contact_name" => latest[:contact], "email" => latest[:email],

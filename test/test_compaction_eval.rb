@@ -534,7 +534,7 @@ class TestCompactionEvalPaths < Minitest::Test
     assert_equal %w[0 1], compacted[:accuracy_by_segment].keys
     assert_nil full[:literal_recall]
     assert_nil tail[:compactions]
-    assert_equal 18, compacted[:probes].length
+    assert_equal 19, compacted[:probes].length
     assert_includes CompactionEval::Report.markdown(rows),
                     "| scripted | equipment_order | S | tail |"
   end
