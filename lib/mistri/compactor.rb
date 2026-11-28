@@ -227,11 +227,24 @@ module Mistri
           index if index && cut_candidate?(message)
         end
         cut = candidates.find { |index| index >= boundary } || candidates.last
+        cut = after_compaction(cut, candidates, session.compacted_at)
         cut = below_open(cut, candidates, session.open_from)
         return nil unless cut
 
         first = replay.find { |(_, index)| index }&.last
         first && cut > first ? cut : nil
+      end
+
+      # A turn that the compaction before kept is not kept again: the cut
+      # moves up to the first turn after that compaction. The part before
+      # such a cut ends where a request ended, so the provider has it
+      # cached. No request ended inside the kept turns, so a cut there has
+      # no cache entry, and the compaction's request writes that part to a
+      # cache nothing reads.
+      def after_compaction(cut, candidates, compacted_at)
+        return cut unless cut && compacted_at && cut < compacted_at
+
+        candidates.find { |index| index > compacted_at } || cut
       end
 
       # A parked approval's turn and a steer or report not yet folded in must

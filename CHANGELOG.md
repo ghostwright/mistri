@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- A compaction keeps no turn that the compaction before it kept. The part it
+  summarizes then ends where a request ended, so its request reads that part
+  from the provider's cache. Before, a cut inside the kept turns made the
+  request write that part to a cache that nothing reads. In sessions that
+  compact often this keeps fewer turns than `keep_recent:`.
+- `Session#compacted_at` gives the position of the newest compaction entry.
 - A compaction entry and a `compaction_failed` entry store the usage of the
   compaction's own requests as `"usage"`, so the cost of a session can be
   read from its log.

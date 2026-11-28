@@ -28,6 +28,28 @@ class TestCompactionClosingRequest < Minitest::Test
     assert_equal "Summary.", agent.session.last_compaction["summary"]
   end
 
+  def test_a_later_compaction_keeps_no_turn_that_the_one_before_kept
+    provider = Mistri::Providers::Fake.new(turns: [{ text: "ONE" }, { text: "TWO" },
+                                                   { text: "THREE" }])
+    session = Mistri::Session.new(store: Mistri::Stores::Memory.new)
+    compact = lambda do |keep|
+      Mistri::Agent.new(provider:, session:,
+                        compaction: Mistri::Compaction.new(keep_recent: keep)).compact
+      session.messages.drop(1).map { |message| message.text[0, 2] }
+    end
+    (1..3).each { |number| turn(session, number) }
+
+    assert_equal %w[q2 a2 q3 a3], compact.call(150)
+
+    session.append_message(Mistri::Message.assistant(content: "a4", stop_reason: :stop))
+
+    assert_equal %w[q3 a3 a4], compact.call(60), "no turn after the compaction to cut at"
+
+    turn(session, 5)
+
+    assert_equal %w[q5 a5], compact.call(110)
+  end
+
   def test_a_second_compaction_begins_with_the_last_summary_and_asks_to_fold_into_it
     provider = Mistri::Providers::Fake.new(turns: [{ text: "FIRST" }, { text: "SECOND" }])
     session = seeded_session
@@ -125,6 +147,12 @@ class TestCompactionClosingRequest < Minitest::Test
   end
 
   private
+
+  def turn(session, number)
+    session.append_message(Mistri::Message.user("q#{number} " * 40))
+    session.append_message(Mistri::Message.assistant(content: "a#{number} " * 40,
+                                                     stop_reason: :stop))
+  end
 
   def settings(**) = Mistri::Compaction.new(keep_recent: 10, **)
 

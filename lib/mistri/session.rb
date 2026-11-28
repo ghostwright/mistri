@@ -127,6 +127,14 @@ module Mistri
       note_loaded(carried.fetch("loaded", [])) if details[:block]
     end
 
+    # The position of the newest compaction entry, as replay numbers
+    # positions. Nil when the session was never compacted.
+    def compacted_at
+      held = window
+      index = held.entries.rindex { |entry| entry["type"] == "compaction" }
+      index && held.position(index)
+    end
+
     # False when the newest entry is a compaction: nothing has been stored
     # since, so another one would have nothing new to work on.
     def grown_since_compaction? = window.entries.last&.fetch("type", nil) != "compaction"

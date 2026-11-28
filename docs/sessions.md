@@ -355,7 +355,10 @@ conversation differently.
 A compaction keeps `keep_recent:` tokens of recent turns, and never more than
 half of what the threshold leaves above the fixed part of a request, its
 system prompt and tools. So about half of that room is free for the turns
-that follow. A threshold below the fixed part cannot be met, and such an
+that follow. It keeps no turn that the compaction before it already kept, so
+compactions that follow each other closely keep only the turns made since.
+The part it summarizes then ends where a request ended, and its request reads
+that part from the provider's cache. A threshold below the fixed part cannot be met, and such an
 agent compacts on every turn.
 
 An explicit `window:` enables compaction for an uncatalogued deployment. An
@@ -419,8 +422,9 @@ A `fallback:` cannot read that cache, and `Mistri::Compactor.call` without an
 agent has no request to repeat. Each sends the part before the cut as one
 text with its own system prompt, with the API's default thinking and
 reasoning, and with no cache write. The text holds every tool result whole
-when it fits the summarizer's context window, less the reserve. When it does not fit, the longest results are shortened
-first, to one length that makes it fit, with both ends kept. For a model
+when it fits the summarizer's context window, less the reserve. When it does
+not fit, the longest results are shortened first, to one length that makes it
+fit, with both ends kept. For a model
 whose window is not known, each result over 2,000 characters is shortened.
 
 `fallback:` names a second summarizer, a provider or a model id, that gets one
