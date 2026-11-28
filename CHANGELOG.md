@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- A provider's own compaction that ends at the output limit is followed by
+  the summary from the text. Before, the conversation was asked again with
+  the same thinking and the same limit, and the compaction could fail a second
+  time: on claude-haiku-5-5 at 514,412 tokens both requests ended at the
+  limit after 135 seconds.
 - A compaction keeps no turn that the compaction before it kept. The part it
   summarizes then ends where a request ended, so its request reads that part
   from the provider's cache. Before, a cut inside the kept turns made the

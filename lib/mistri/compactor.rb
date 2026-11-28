@@ -364,8 +364,9 @@ module Mistri
       # cannot read that cache, and a compaction outside an agent has no
       # request to repeat: each is given the text. So is a provider whose
       # reply went on with the conversation, which is the request failing and
-      # not the model, and a provider that refused the messages as longer
-      # than its window. Returns each reply that was given.
+      # not the model, a provider that refused the messages as longer than
+      # its window, and one whose own compaction ran out of output. Returns
+      # each reply that was given.
       def summarize(provider, settings, asks)
         overrides = request_overrides(provider, settings)
         replies = []
@@ -373,7 +374,7 @@ module Mistri
           replies << provider.stream(**asks[:native], max_tokens: overrides[:max_tokens])
           return replies unless (asks[:refused] = summary_failure(replies.last))
         end
-        if asks[:closing] && !too_long?(replies.last)
+        if asks[:closing] && !text_next?(replies.last)
           replies << provider.stream(**asks[:closing], max_tokens: overrides[:max_tokens])
           return replies unless went_on?(replies.last) || too_long?(replies.last)
         end
@@ -383,6 +384,16 @@ module Mistri
       def went_on?(reply) = reply.stop_reason == StopReason::TOOL_USE || reply.tool_calls?
 
       def too_long?(reply) = !reply.nil? && ErrorData.too_long?(reply.error)
+
+      # After the provider's own compaction, the conversation is not asked
+      # again when it is longer than the window, or when the compaction ended
+      # at the output limit. Both requests run with the host's thinking and
+      # the same limit, and thinking over a long history can take all of it:
+      # on claude-haiku-5-5, 8,000 to 14,000 of 16,384 tokens at 130,000
+      # tokens and more. The text runs without the host's thinking.
+      def text_next?(reply) = too_long?(reply) || cut_short?(reply)
+
+      def cut_short?(reply) = !reply.nil? && reply.stop_reason == StopReason::LENGTH
 
       # The text of the conversation, read in as many requests as it takes.
       # The parts are made by the estimate. A part the provider still refuses

@@ -412,7 +412,11 @@ case too.
 
 On Gemini, Mistri always writes the summary itself. On Anthropic and OpenAI it
 also writes its own when the provider cannot: a model or an `origin:` without
-the feature, a failed request, or a reply with no summary. The `:compaction`
+the feature, a failed request, or a reply with no summary. A provider's
+compaction that ends at the output limit is followed by the text described
+below and not by the conversation: both of those requests run with the host's
+thinking under the same limit, and thinking over a long history can take all
+of it. The `:compaction`
 event says which in `event.status`, `:native` or `:own`, and why the
 provider's was not used in `event.error_message`. A session whose compaction
 a provider wrote stays on that provider: another one refuses it.

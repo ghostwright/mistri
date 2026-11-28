@@ -96,7 +96,7 @@ class TestNativeCompaction < Minitest::Test
   end
 
   def test_the_gem_s_own_summary_follows_when_the_provider_returns_none
-    none = Mistri::Message.assistant(content: [], stop_reason: :length, model: "fake-1",
+    none = Mistri::Message.assistant(content: [], stop_reason: :stop, model: "fake-1",
                                      usage: Mistri::Usage.new(input: 40, output: 9))
     provider = Compacting.new(native: none, turns: [{ text: "Own summary." }])
     agent = Mistri::Agent.new(provider:, session: seeded_session, compaction: settings)
@@ -107,8 +107,26 @@ class TestNativeCompaction < Minitest::Test
 
     assert_equal 1, provider.compactions.length
     assert_equal 1, provider.requests.length
+    assert_equal "compaction", provider.requests.first[:messages].last.reminder
     assert_equal "Own summary.", entry["summary"]
-    assert_equal "unexpected stop reason: :length", entry["fallback_reason"]
+    assert_equal "empty summary", entry["fallback_reason"]
+    assert_equal [:own, "empty summary"], events.last.to_h.values_at(:status, :error_message)
+  end
+
+  def test_a_compaction_that_ends_at_the_output_limit_is_followed_by_the_text
+    cut = Mistri::Message.assistant(content: [Mistri::Content::Thinking.new(thinking: "long")],
+                                    stop_reason: :length, model: "fake-1",
+                                    usage: Mistri::Usage.new(input: 40, output: 9))
+    provider = Compacting.new(native: cut, turns: [{ text: "Text summary." }])
+    agent = Mistri::Agent.new(provider:, session: seeded_session, compaction: settings)
+    events = []
+
+    agent.compact { |event| events << event }
+    entry = agent.session.last_compaction
+
+    assert_equal 1, provider.requests.length
+    assert_includes provider.requests.first[:messages].first.text, "<conversation>"
+    assert_equal "Text summary.", entry["summary"]
     assert_equal [:own, "unexpected stop reason: :length"],
                  events.last.to_h.values_at(:status, :error_message)
   end
