@@ -344,6 +344,21 @@ settings = Mistri::Compaction.new(
 agent = Mistri.agent("claude-opus-5-5", compaction: settings)
 ```
 
+A compaction starts in one of three ways. The agent starts one by itself,
+between two requests of a run, when the level passes the threshold. The host
+starts one with `agent.compact`. And the agent starts one when a provider
+refuses a request as longer than the model's window. The model cannot start
+one: no tool does it.
+
+| Provider | Who writes the summary | What a host can read |
+| --- | --- | --- |
+| Anthropic | Anthropic, in its compaction on demand | The text of its block |
+| OpenAI | OpenAI, on a trigger | Nothing: the item is sealed |
+| Gemini | Mistri, with its own summary request | The summary |
+
+With `native: false` Mistri writes the summary on every provider, and a host
+can read it. The sections below say what each row means.
+
 `threshold:` is the level where a compaction starts: an Integer for tokens,
 or a Float for that share of the window, such as `0.6`. Without it a
 compaction starts near the window. The rule near the window stays under a
@@ -358,8 +373,8 @@ system prompt and tools. So about half of that room is free for the turns
 that follow. It keeps no turn that the compaction before it already kept, so
 compactions that follow each other closely keep only the turns made since.
 The part it summarizes then ends where a request ended, and its request reads
-that part from the provider's cache. A threshold below the fixed part cannot be met, and such an
-agent compacts on every turn.
+that part from the provider's cache. A threshold below the fixed part cannot
+be met, and such an agent compacts on every turn.
 
 An explicit `window:` enables compaction for an uncatalogued deployment. An
 explicit `reserve:` is host policy; the automatic default otherwise protects a
@@ -393,7 +408,9 @@ because the API removes the reasoning of a turn that follows a summary the
 caller wrote. One case still costs the kept turns their reasoning there: a
 tool that was loaded in the part the summary replaces. The stream reports it
 with `:thinking_dropped`. OpenAI's own compaction keeps the reasoning in that
-case too. Mistri
+case too.
+
+On Gemini, Mistri always writes the summary itself. On Anthropic and OpenAI it
 also writes its own when the provider cannot: a model or an `origin:` without
 the feature, a failed request, or a reply with no summary. The `:compaction`
 event says which in `event.status`, `:native` or `:own`, and why the
@@ -487,6 +504,15 @@ the usage of the compaction's own requests as `"usage"`. An
 automatic compaction does not start when nothing has been stored since the
 last one.
 
+Nothing streams while a compaction runs, and its request can take half a
+minute. A host that shows a run's activity can show a state of its own from
+`:compacting` until `:compaction` or `:compaction_failed`, with the reason
+and the level from the first event and the summary from the second where
+there is one. The run holds the session in that time, so a message sent then
+is steering, as during any turn. The level is checked between requests. One
+turn with large tool results can pass the threshold by the size of those
+results before the next compaction.
+
 A worker with no `compaction:` of its own starts compacting where its parent
 does: it takes the parent's `threshold:`. Give a worker its own setting to
 change that. A tool reads its agent's setting from `context.compaction`.
@@ -535,29 +561,37 @@ request bills nothing. A summary that went through several parts was rewritten
 that many times, and a small model can lose an early fact on the way.
 
 The summary and kept-tail boundary append to the session. Provider replay then
-uses the visible summary plus the retained tail, while the full original log
-remains available through `entries` and `transcript`. Compaction cannot hide an
+uses the summary, or the provider's block or item, plus the retained tail,
+while the full original log remains available through `entries` and
+`transcript`. Compaction cannot hide an
 open approval or split a completed tool call from its result.
 
-Current Claude models bind thinking to the conversation prefix. After
-compaction, replay omits their pre-compaction thinking from the kept tail; new
-thinking and the durable transcript stay intact. This applies to every
-Anthropic model except the older ones the catalog names, so a model newer than
-the catalog is covered. Other providers' thinking is unchanged. Manual
+Current Claude models bind thinking to the conversation prefix. After a
+compaction whose summary Mistri wrote, replay omits their pre-compaction
+thinking from the kept tail; new thinking and the durable transcript stay
+intact. This applies to every Anthropic model except the older ones the
+catalog names, so a model newer than the catalog is covered. After a
+compaction that Anthropic wrote, the kept turns keep their thinking. Manual
 compaction must use the same per-session serialization as `run` and `resume`,
 between provider turns, not inside an event callback or alongside an in-flight
 request. An answer generated against the old prefix cannot safely join the
 new one.
 
-Very large tool results may be shortened only in the request sent to the
-summarizer. The durable result and ordinary replay remain unchanged until a
-successful compaction intentionally replaces earlier context with the summary.
+Tool results are shortened only in the text sent to a summarizer, and only
+when that text does not fit its window. The durable result and ordinary
+replay remain unchanged until a successful compaction intentionally replaces
+earlier context with the summary.
 
 ## Provider changes
 
 The shared message model permits a session to continue with another built-in
 provider. Opaque reasoning, signatures, and pairing metadata replay only to the
 provider that created them.
+
+One case is refused. A session whose latest compaction a provider wrote holds
+that provider's block or item, and no other provider can read it. A run of
+such a session on another provider ends with `Mistri::ConfigurationError`.
+A host that plans to move sessions sets `Compaction.new(native: false)`.
 
 Completed foreign tool exchanges become a neutral representation when needed.
 In particular, Mistri does not manufacture a signed Gemini function call from

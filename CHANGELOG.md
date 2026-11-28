@@ -35,8 +35,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The text is larger for a session with long results, 1.6 times at the
   median in a set of real sessions.
 - On GPT, OpenAI compacts on a trigger, on its own origin. Mistri decides the
-  cut and ends the request with the trigger. The sealed item is stored as it came on the compaction entry and
-  sent back first, and the kept turns keep their reasoning. Nobody can read
+  cut and ends the request with the trigger. The sealed item is stored as it
+  came on the compaction entry and sent back first, and the kept turns keep
+  their reasoning. Nobody can read
   the item, so `event.content`, the entry's `"summary"` and the result's
   `:summary` are nil for such a compaction, and `instructions:` do not apply.
 - On OpenAI the summary Mistri writes itself now stands after the turns it
