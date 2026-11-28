@@ -51,7 +51,7 @@ CompactionEval::Scenario.define("equipment_order",
   segment do
     fact :supplier, "Northfield Optics",
          at: 0.0,
-         text: "Prepare an order with %<value>s for the replacement objective lens.",
+         text: "Prepare an order with %<value>s for a part of the confocal microscope.",
          probe: "Which supplier are we ordering from? Reply with the company name only."
     fact :requisition, "REQ-8842",
          at: 0.0,
