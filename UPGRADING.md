@@ -60,9 +60,9 @@ the API returns one sealed item in place of a summary.
 - `Compaction.new(instructions:)` and `agent.compact(instructions:)` do not
   reach OpenAI's own compaction. They apply to the summary Mistri writes.
 - A session whose latest compaction OpenAI wrote does not run on another
-  provider. Only OpenAI can fold that item into a later compaction. A summary
-  that has to be asked with Mistri's text, as from a fallback summarizer or
-  outside an agent, fails with a reason and leaves the session as it was.
+  provider. Only OpenAI can read that item. A later summary that has to be
+  asked with Mistri's text, as over the window or from a fallback summarizer,
+  first asks OpenAI for the item's text in one small request.
 - With `native: false`, a new compaction on OpenAI puts Mistri's summary
   after the kept turns. A host that reads `session.messages.first` as the
   summary reads the first kept turn there. Sessions compacted before this

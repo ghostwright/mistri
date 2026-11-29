@@ -172,8 +172,8 @@ module Mistri
       end
 
     # A compaction its provider sealed has no text, so the text of a
-    # conversation cannot hold what it stands for.
-    SEALED = "the compaction before this one is sealed, and only its own provider can fold it"
+    # conversation cannot hold what it stands for until that provider gives it.
+    SEALED = "the compaction before this one is sealed, and its provider did not give its text"
 
     class << self
       # Summarize and cut. Returns {summary:, tokens_before:, tokens_after:,
@@ -294,13 +294,7 @@ module Mistri
       # the prompt after it, and the text. The first two need the request of
       # a turn.
       def asks_for(provider, settings, request, (sent, head, earlier), focus)
-        previous = earlier&.fetch("summary", nil)
-        asks = { text: lambda { |summarizer|
-          next [sealed(summarizer)] if earlier&.key?("block") && previous.nil?
-
-          room = room_for(summarizer, settings, own: summarizer.equal?(provider))
-          read_in_parts(summarizer, settings, [head, previous, focus], room)
-        } }
+        asks = { text: text_ask(provider, settings, request, [sent, head, earlier], focus) }
         return asks unless request
 
         arguments = request.call(sent)
@@ -311,11 +305,41 @@ module Mistri
         asks.merge(closing: closing_request(provider, arguments, prompt))
       end
 
-      # A summary asked with the text would leave a sealed compaction out of
-      # replay without a word. No request is made, so nothing is billed.
-      def sealed(summarizer)
-        Message.assistant(content: [], stop_reason: StopReason::ERROR, error_message: SEALED,
-                          model: summarizer.model, usage: Usage.zero)
+      # The text of the conversation, which updates the summary before it. A
+      # compaction its provider sealed has no summary to update, so that
+      # provider is asked for its text first. When it gives none the
+      # compaction fails, because the text alone would leave the sealed part
+      # out of replay without a word.
+      def text_ask(provider, settings, request, (sent, head, earlier), focus)
+        lambda do |summarizer|
+          opened = unseal(provider, settings, request, sent) if sealed?(earlier)
+          failure = opened && summary_failure(opened)
+          next [opened, unread(provider, failure)] if failure
+
+          previous = opened ? summary_of(opened) : earlier&.fetch("summary", nil)
+          room = room_for(summarizer, settings, own: summarizer.equal?(provider))
+          [opened, *read_in_parts(summarizer, settings, [head, previous, focus], room)].compact
+        end
+      end
+
+      def sealed?(earlier) = !earlier.nil? && earlier.key?("block") && !earlier["summary"]
+
+      # The sealed item alone with the summary prompt after it, as the request
+      # of a turn where there is one. The item is small, so this request fits
+      # where the conversation does not.
+      def unseal(provider, settings, request, sent)
+        item = sent.select { |message| message.content.any?(Content::Compaction) }
+        arguments = request ? request.call(item) : { messages: item }
+        asked = closing_request(provider, arguments, CLOSING_CHECKPOINT_PROMPT)
+        provider.stream(**asked, max_tokens: request_overrides(provider, settings)[:max_tokens])
+      end
+
+      # The request that failed carries its own usage, so this reply bills
+      # nothing.
+      def unread(provider, failure)
+        Message.assistant(content: [], stop_reason: StopReason::ERROR,
+                          error_message: "#{SEALED}: #{failure}", model: provider.model,
+                          usage: Usage.zero)
       end
 
       def closing_prompt(earlier)

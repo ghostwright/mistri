@@ -12,7 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A session that holds Anthropic's block runs on a Claude model that Anthropic
   writes no compaction for, such as `claude-haiku-4-5`. That model is sent the
   text of the block in the form of Mistri's own summary. Before, each request
-  ended with status 400.
+  ended with status 400. Any model on another `origin:` is sent that text as
+  well, where it was sent the block.
 - A request to Anthropic that holds a block anywhere is sent with the
   compaction header. A block that a context transform moved from the first
   place is then refused by name. That is one pass over the messages of a
@@ -22,15 +23,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Before an automatic compaction the provider is asked for a count only when a
   compaction can follow. Before, a session whose automatic compaction had
   failed three times still made that request on each turn near the threshold.
+  A turn near the threshold now reads the session's store twice more before
+  that request.
 - OpenAI's refusal of an input longer than the window has the type
   `ContextTooLongError` also when it comes as status 400.
 - `Session#context_level`, `Session#tail_tokens` and
   `Session#grown_since_compaction?`, and `Compaction.level`,
   `Compaction.tail_tokens`, `Compaction.count` and `Compaction#keep_within`,
   are the readings the agent and the compactor work from. `Compactor::Text`
-  builds the text a summarizer reads. `ContextTooLongError.from` gives a
-  provider's error that type. A custom provider answers `summary_after_kept?`
-  with true to have Mistri's own summary placed after the turns it leaves.
+  builds the text a summarizer reads. `Compaction.level` and
+  `Session#context_level` return a `Compaction::Level`, with `tokens`,
+  `estimated` and `reported`. `ContextTooLongError.from` gives a provider's
+  error that type, and `ErrorData.too_long?` asks whether an errored message
+  has it. A custom provider answers `summary_after_kept?` with true to have
+  Mistri's own summary placed after the turns it leaves.
 - A provider's own compaction that ends at the output limit is followed by
   the summary from the text. Before, the conversation was asked again with
   the same thinking and the same limit, and the compaction could fail a second
@@ -71,9 +77,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   their reasoning. Nobody can read
   the item, so `event.content`, the entry's `"summary"` and the result's
   `:summary` are nil for such a compaction, and `instructions:` do not apply.
-  Only OpenAI can fold the item into a later compaction: a summary that has to
-  be asked with Mistri's text fails with a reason, and the session stays as it
-  was.
+  Only OpenAI can read the item. A later summary that has to be asked with
+  Mistri's text first asks OpenAI for the item's text, in one small request
+  that holds the item alone, and the text updates it. When that request fails,
+  the compaction fails with a reason and the session stays as it was.
 - Under a cost budget, a reply with no priced usage ends the requests of one
   compaction, as it already ended the attempts before a fallback.
 - On OpenAI the summary Mistri writes itself now stands after the turns it

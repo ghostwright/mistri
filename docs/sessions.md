@@ -400,11 +400,13 @@ decides where to cut and ends the request with the trigger. The reply is one
 sealed item that only OpenAI can read. It is stored as it came and sent back
 first, and the kept turns after it keep their reasoning. Nobody can read this
 summary: `event.content` and the entry's `"summary"` are nil, and
-`instructions:` do not reach it. Only OpenAI can fold the item into a later
-compaction, in its own compaction or in a request that repeats the
-conversation. A summary that has to be asked with Mistri's text, as from a
-fallback summarizer or outside an agent, fails with a reason, and the session
-stays as it was.
+`instructions:` do not reach it. Only OpenAI can read the item. Its own
+compaction, and a request that repeats the conversation, fold it into a later
+compaction. A later summary that has to be asked with Mistri's text, as over
+the window, from a fallback summarizer or outside an agent, first asks OpenAI
+for the item's text: one small request that holds the item alone. The text
+then updates what came back. When that request fails, the compaction fails
+with a reason, and the session stays as it was.
 
 `Compaction.new(native: false)` asks for Mistri's own summary instead. On
 OpenAI that summary stands after the turns it leaves and not before them,
@@ -465,10 +467,9 @@ summary once). When both fail, the one `compaction_failed` entry names each
 model with its reason, and the usage of both attempts is counted. An attempt
 that reports no usage counts as unknown cost. Under a cost budget a reply with
 no priced usage ends compaction before another request or the fallback can
-spend, and the agent validates
-the fallback's pricing at construction, so give a cost-budgeted agent an
-explicitly configured provider with a deterministic service tier rather than
-a model id.
+spend, and the agent validates the fallback's pricing at construction, so give
+a cost-budgeted agent an explicitly configured provider with a deterministic
+service tier rather than a model id.
 
 ```ruby
 agent.context_usage
@@ -490,11 +491,11 @@ in place of the setting's own `instructions:`.
 last answer, and after a compaction the provider's count of what it left.
 What arrived since is estimated by a rule measured on each provider's counts,
 and `estimated` is how many of the tokens that is. Zero means the number is
-the provider's own. The rule was measured on English text and code. Text in
-another script can be estimated at up to 2.9 times the provider's count, so
-the provider is asked for its count sooner. `count: true` asks the provider to count the next request.
-That is one round trip: about 0.1 to 0.5 seconds on Anthropic and Google, and
-about 13 ms for each 1,000 tokens on OpenAI.
+the provider's own. The rule was measured on English text and code. Text
+outside English can be estimated at 0.7 to 2.9 times the provider's count.
+Near the threshold the count decides. `count: true` asks the provider to
+count the next request. That is one round trip: about 0.1 to 0.5 seconds on
+Anthropic and Google, and about 13 ms for each 1,000 tokens on OpenAI.
 
 Mistri asks for that count itself in two places: once in each compaction, and
 before an automatic compaction when the reported part of the level is under
@@ -572,10 +573,12 @@ model with a smaller window, or when compaction was off for a long time. The
 provider then refuses its own compaction and the conversation with the summary
 prompt, and the text is asked. When the text fits no single request, it is
 read in parts. The first part gets the summary prompt, and each next part
-updates the summary so far, so nothing of the history is dropped. A part that
-the provider still refuses as too long is halved and asked again; a refused
-request bills nothing. A summary that went through several parts was rewritten
-that many times, and a small model can lose an early fact on the way.
+updates the summary so far, so nothing of the history is dropped. After a
+compaction that OpenAI sealed, the first part updates the text that OpenAI
+gives for its item. A part that the provider still refuses as too long is
+halved and asked again; a refused request bills nothing. A summary that went
+through several parts was rewritten that many times, and a small model can
+lose an early fact on the way.
 
 The summary and kept-tail boundary append to the session. Provider replay then
 uses the summary, or the provider's block or item, plus the retained tail,
@@ -613,7 +616,7 @@ A host that plans to move sessions sets `Compaction.new(native: false)`.
 A session can move to another model of the same provider. A Claude model that
 Anthropic writes no compaction for, such as `claude-haiku-4-5`, refuses the
 block, so Mistri sends that model the text of the block as a summary of its
-own.
+own. Any model on another `origin:` is sent that text as well.
 
 Completed foreign tool exchanges become a neutral representation when needed.
 In particular, Mistri does not manufacture a signed Gemini function call from

@@ -862,6 +862,15 @@ class TestCompactionEvalContracts < Minitest::Test
     assert CompactionEval::Runner.regrade(row)[:probes].first[:pass]
   end
 
+  def test_a_request_that_asks_for_no_summary_records_no_transcript
+    provider = Mistri::Providers::Fake.new(turns: [{ text: "done" }])
+    recording = CompactionEval::Summaries::Recording.new(provider)
+
+    recording.stream(messages: [Mistri::Message.user("go on")])
+
+    assert_empty recording.transcripts
+  end
+
   private
 
   # A minimal scenario whose filler is the only thing that varies between calls.

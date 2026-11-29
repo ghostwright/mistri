@@ -2,10 +2,48 @@
 
 require_relative "test_helper"
 
+# What both classes below build their sessions from.
+module NativeCompactionSessions
+  private
+
+  def settings(**) = Mistri::Compaction.new(keep_recent: 10, **)
+
+  def sealed_reply
+    Mistri::Message.assistant(
+      content: [Mistri::Content::Compaction.new(provider: :fake, data: { "id" => "cmp_1" })],
+      stop_reason: :stop, model: "fake-1", usage: Mistri::Usage.new(input: 40, output: 9)
+    )
+  end
+
+  # A session whose compaction the provider sealed, with one more turn after it.
+  def sealed_session(provider)
+    session = seeded_session
+    Mistri::Agent.new(provider:, session:, compaction: settings).compact
+    session.append_message(Mistri::Message.user("q3 " * 50))
+    session.append_message(Mistri::Message.assistant(content: "a3", stop_reason: :stop))
+    session
+  end
+
+  def seeded_session(thinking: false)
+    session = Mistri::Session.new(store: Mistri::Stores::Memory.new)
+    session.append_message(Mistri::Message.user("q1 " * 50))
+    session.append_message(Mistri::Message.assistant(content: "a1 " * 200, stop_reason: :stop))
+    session.append_message(Mistri::Message.user("q2"))
+    thought = Mistri::Content::Thinking.new(thinking: "Weigh it.", signature: "sig")
+    content = thinking ? [thought, Mistri::Content::Text.new(text: "a2")] : "a2"
+    session.append_message(Mistri::Message.assistant(content:, stop_reason: :stop,
+                                                     provider: :anthropic,
+                                                     model: "claude-opus-5-5"))
+    session
+  end
+end
+
 # A provider's own compaction: the provider writes the summary, its block is
 # stored as it came and sent back first, the kept turns keep their thinking,
 # and the gem's own summary follows when the provider's cannot be had.
 class TestNativeCompaction < Minitest::Test
+  include NativeCompactionSessions
+
   BLOCK = { "type" => "compaction", "content" => "1. Goal and requests\nKeep the ledger.",
             "signature" => "sig-1" }.freeze
 
@@ -206,31 +244,13 @@ class TestNativeCompaction < Minitest::Test
     assert_includes session.messages.first.text, "Folded."
   end
 
-  def test_a_text_cannot_fold_a_compaction_its_provider_sealed
-    provider = Compacting.new(native: sealed_reply, turns: [{ text: "The later part." }])
-    session = seeded_session
-    Mistri::Agent.new(provider:, session:, compaction: settings).compact
-    session.append_message(Mistri::Message.user("q3 " * 50))
-    session.append_message(Mistri::Message.assistant(content: "a3", stop_reason: :stop))
-
-    error = assert_raises(Mistri::CompactionError) do
-      Mistri::Compactor.call(session:, provider:, settings:)
-    end
-
-    assert_equal "summarization failed: fake-1: #{Mistri::Compactor::SEALED}", error.message
-    assert_equal Mistri::Usage.zero, error.usage
-    assert_empty provider.requests, "the text was not asked for"
-    assert_equal({ "id" => "cmp_1" }, session.last_compaction["block"])
-    assert_equal :compaction, session.messages.first.content.first.type
-  end
-
   def test_a_cost_budget_ends_a_compaction_at_a_reply_with_no_priced_usage
     priced = Mistri::Usage.new(input: 900, output: 30).with_cost(input: 1.0, output: 5.0)
     refused = Mistri::Message.assistant(content: [], stop_reason: :error, error_message: "refused",
                                         model: "fake-1")
-    went_on = Mistri::Message.assistant(content: [], stop_reason: :error, error_message: "refused",
-                                        model: "fake-1", usage: priced)
-    asked = [refused, went_on].map do |native|
+    priced_refusal = Mistri::Message.assistant(content: [], stop_reason: :error, model: "fake-1",
+                                               error_message: "refused", usage: priced)
+    asked = [refused, priced_refusal].map do |native|
       provider = Compacting.new(native:, turns: [{ text: "Summary.", usage: priced }])
       agent = Mistri::Agent.new(provider:, session: seeded_session, compaction: settings,
                                 budget: Mistri::Budget.new(cost_usd: 10.0))
@@ -313,30 +333,70 @@ class TestNativeCompaction < Minitest::Test
 
   private
 
-  def settings(**) = Mistri::Compaction.new(keep_recent: 10, **)
-
-  def sealed_reply
-    Mistri::Message.assistant(
-      content: [Mistri::Content::Compaction.new(provider: :fake, data: { "id" => "cmp_1" })],
-      stop_reason: :stop, model: "fake-1", usage: Mistri::Usage.new(input: 40, output: 9)
-    )
-  end
-
   def after_kept_agent(session, turns)
     provider = Class.new(Mistri::Providers::Fake) { def summary_after_kept? = true }.new(turns:)
     Mistri::Agent.new(provider:, session:, compaction: settings)
   end
+end
 
-  def seeded_session(thinking: false)
-    session = Mistri::Session.new(store: Mistri::Stores::Memory.new)
-    session.append_message(Mistri::Message.user("q1 " * 50))
-    session.append_message(Mistri::Message.assistant(content: "a1 " * 200, stop_reason: :stop))
-    session.append_message(Mistri::Message.user("q2"))
-    thought = Mistri::Content::Thinking.new(thinking: "Weigh it.", signature: "sig")
-    content = thinking ? [thought, Mistri::Content::Text.new(text: "a2")] : "a2"
-    session.append_message(Mistri::Message.assistant(content:, stop_reason: :stop,
-                                                     provider: :anthropic,
-                                                     model: "claude-opus-5-5"))
-    session
+# A compaction its provider sealed has no text. A later summary that has to be
+# asked with the text first asks that provider for it.
+class TestSealedCompaction < Minitest::Test
+  include NativeCompactionSessions
+
+  READ_BACK = [{ text: "The sealed part." }, { text: "Both parts." }].freeze
+
+  def test_the_text_after_a_sealed_compaction_updates_what_its_provider_reads_back
+    provider = compacting(native: sealed_reply, turns: READ_BACK)
+    session = sealed_session(provider)
+
+    result = Mistri::Compactor.call(session:, provider:, settings:)
+    read_back, text = provider.requests.map { |request| request[:messages] }
+
+    assert_equal([[:compaction], [:text]], read_back.map { |message| message.content.map(&:type) })
+    assert_equal Mistri::Compactor::CLOSING_CHECKPOINT_PROMPT, read_back.last.text
+    assert_includes text.last.text, "<previous-summary>\nThe sealed part.\n</previous-summary>"
+    refute_includes text.last.text, Mistri::Compactor::CHECKPOINT_PROMPT
+    assert_equal "Both parts.", result[:summary]
+    assert_equal ["Both parts.", nil], session.last_compaction.values_at("summary", "block")
   end
+
+  def test_inside_an_agent_the_sealed_item_is_read_back_in_the_request_of_a_turn
+    session = sealed_session(compacting(native: sealed_reply))
+    too_long = Mistri::Message.assistant(content: [], stop_reason: :error, model: "fake-1",
+                                         error_message: "too long",
+                                         error: { "type" => "ContextTooLongError" })
+    provider = compacting(native: too_long, turns: READ_BACK)
+    agent = Mistri::Agent.new(provider:, session:, system: "Be exact.", compaction: settings)
+
+    result = agent.compact
+    read_back = provider.requests.first
+
+    assert_equal "Be exact.", read_back[:options][:system]
+    assert_equal([[:compaction], [:text]],
+                 read_back[:messages].map { |message| message.content.map(&:type) })
+    assert_equal 2, provider.requests.length
+    assert_equal "Both parts.", result[:summary]
+  end
+
+  def test_a_sealed_compaction_its_provider_does_not_read_back_fails_the_text
+    silent = { text: "", usage: Mistri::Usage.new(input: 70, output: 0) }
+    provider = compacting(native: sealed_reply, turns: [silent])
+    session = sealed_session(provider)
+
+    error = assert_raises(Mistri::CompactionError) do
+      Mistri::Compactor.call(session:, provider:, settings:)
+    end
+
+    assert_equal "summarization failed: fake-1: #{Mistri::Compactor::SEALED}: empty summary",
+                 error.message
+    assert_equal 70, error.usage.input
+    assert_equal 1, provider.requests.length, "the text was not asked for"
+    assert_equal({ "id" => "cmp_1" }, session.last_compaction["block"])
+    assert_equal :compaction, session.messages.first.content.first.type
+  end
+
+  private
+
+  def compacting(**) = TestNativeCompaction::Compacting.new(**)
 end
