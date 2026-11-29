@@ -49,6 +49,16 @@ class TestAnthropicCompaction < Minitest::Test
                     "compact-2026-09-04"
   end
 
+  def test_a_block_that_is_not_first_is_still_sent_with_the_header
+    block = Mistri::Content::Compaction.new(provider: :anthropic, data: BLOCK, text: "x")
+    history = [Mistri::Message.user("context"),
+               Mistri::Message.assistant(content: [block], provider: :anthropic),
+               Mistri::Message.user("go on")]
+    body = @provider.send(:build_body, "claude-opus-5-5", history, nil, [], {})
+
+    assert_includes @provider.send(:headers, body)["anthropic-beta"], "compact-2026-09-04"
+  end
+
   def test_a_request_with_no_thinking_setting_and_no_block_has_no_beta_header
     plain = Mistri::Providers::Anthropic.new(api_key: "k", thinking: nil)
     body = plain.send(:build_body, "claude-opus-5-5", HISTORY, nil, [], {})
@@ -104,13 +114,29 @@ class TestAnthropicCompaction < Minitest::Test
     refute_predicate other.finish.usage.cost, :known?
   end
 
-  def test_a_reply_with_no_block_keeps_the_stop_reason_of_the_call
+  def test_a_reply_with_no_block_keeps_the_stop_reason_and_the_usage_of_the_call
     assembler = ASSEMBLER.new(model: "claude-opus-5-5")
     records(block: false, stop: "max_tokens").each { |record| assembler.feed(record) }
     message = assembler.finish
 
     assert_equal :length, message.stop_reason
     assert_empty message.content
+    assert_equal [83, 101, 700, 20],
+                 message.usage.to_h.values_at(:input, :output, :cache_read, :cache_write)
+    assert_predicate message.usage.cost, :known?
+  end
+
+  def test_a_model_the_api_writes_no_compaction_for_is_sent_the_text_of_the_block
+    block = Mistri::Content::Compaction.new(provider: :anthropic, data: BLOCK,
+                                            text: "The ledger is kept.")
+    history = [Mistri::Message.assistant(content: [block], provider: :anthropic),
+               Mistri::Message.user("go on")]
+    body = @provider.send(:build_body, "claude-haiku-4-5", history, nil, [], {})
+    summary = "#{Mistri::Compaction::SUMMARY_PREFACE}\n\nThe ledger is kept."
+
+    assert_equal [{ type: "text", text: summary }], body[:messages].first[:content]
+    assert_equal(%w[user user], body[:messages].map { |turn| turn[:role] })
+    refute_includes @provider.send(:headers, body)["anthropic-beta"].to_s, "compact"
   end
 
   private

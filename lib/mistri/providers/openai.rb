@@ -85,7 +85,7 @@ module Mistri
       rescue EventDelivery::Failure => e
         raise EventDelivery.unwrap(e, delivery)
       rescue Error => e
-        assembler.fail_stream(e, &emit)
+        assembler.fail_stream(too_long(e), &emit)
       end
 
       # The API's own count of the input tokens of the request that stream
@@ -102,6 +102,15 @@ module Mistri
       def close = @transport.close
 
       private
+
+      # The API refused each streamed request that was longer than the window
+      # inside the stream. A request that is not streamed is refused with
+      # status 400 and the same code, and that form has the same type.
+      def too_long(error)
+        ContextTooLongError.from(error) do |status, body|
+          status == 400 && body.include?("context_length_exceeded")
+        end
+      end
 
       def official_origin?(origin) = origin.to_s.delete_suffix("/") == DEFAULT_ORIGIN
 

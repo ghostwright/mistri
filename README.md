@@ -197,8 +197,9 @@ background job, or a test.
 ## Long conversations and structured tasks
 
 Compaction is on by default for models with a known context window: near the
-limit, Mistri asks the provider for a visible summary and continues from it,
-while the exact history stays in the store. Task mode requires a final JSON
+limit, a summary takes the place of the earlier turns and the run continues
+from it, while the exact history stays in the store. On Claude and GPT the
+provider's own compaction writes it, and elsewhere Mistri asks for it. Task mode requires a final JSON
 value matching a schema, validated locally whenever the run completes
 normally.
 

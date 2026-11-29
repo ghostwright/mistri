@@ -20,6 +20,11 @@ class TestContextTooLong < Minitest::Test
       [400, { "error" => { "code" => 400, "status" => "INVALID_ARGUMENT",
                            "message" => "The input token count (1196265) exceeds the maximum " \
                                         "number of tokens allowed (1048575)." } }]
+    ],
+    Mistri::Providers::OpenAI => [
+      [400, { "error" => { "type" => "invalid_request_error",
+                           "code" => "context_length_exceeded",
+                           "message" => "Your input exceeds the context window of this model." } }]
     ]
   }.freeze
 
@@ -60,7 +65,7 @@ class TestContextTooLong < Minitest::Test
   def test_another_refusal_keeps_its_type
     other = { "error" => { "type" => "invalid_request_error", "message" => "bad schema" } }
 
-    [*REFUSALS.keys, Mistri::Providers::OpenAI].each do |provider|
+    REFUSALS.each_key do |provider|
       error = refused(provider, 400, other).error
 
       assert_equal "ProviderError", error["type"]

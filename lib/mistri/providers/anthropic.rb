@@ -123,6 +123,7 @@ module Mistri
 
       def build_body(model, messages, system, tools, overrides)
         Content.refuse_foreign_compaction!(messages, :anthropic)
+        messages = Serializer.without_blocks(messages) unless compacts?(model)
         definitions = Serializer.tools(tools, overrides[:deferred_tools])
         deferred = Serializer.referable(definitions)
         cache = overrides.fetch(:cache, @cache)

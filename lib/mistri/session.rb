@@ -135,9 +135,16 @@ module Mistri
       index && held.position(index)
     end
 
-    # False when the newest entry is a compaction: nothing has been stored
-    # since, so another one would have nothing new to work on.
-    def grown_since_compaction? = window.entries.last&.fetch("type", nil) != "compaction"
+    # False when nothing has been stored since the newest compaction, so
+    # another one would have nothing new to work on. The note of loaded tools
+    # that a checkpoint appends after a provider's block is not counted.
+    def grown_since_compaction?
+      log = window.entries
+      compacted_at = log.rindex { |entry| entry["type"] == "compaction" }
+      return true unless compacted_at
+
+      log.drop(compacted_at + 1).any? { |entry| entry.dig("message", "reminder") != "loaded_tools" }
+    end
 
     # The earliest position replay must keep: the turn of an open approval,
     # or a steer or report that is not folded in yet. Nil when nothing is open.

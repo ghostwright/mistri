@@ -5,6 +5,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- A compaction request that Anthropic ends with no block, as at the output
+  limit, is recorded with the usage of `usage.iterations`. Before, it was
+  recorded as zero tokens at a known cost of 0, so the entry, the error and a
+  cost budget missed the whole request.
+- A session that holds Anthropic's block runs on a Claude model that Anthropic
+  writes no compaction for, such as `claude-haiku-4-5`. That model is sent the
+  text of the block in the form of Mistri's own summary. Before, each request
+  ended with status 400.
+- A request to Anthropic that holds a block anywhere is sent with the
+  compaction header. A block that a context transform moved from the first
+  place is then refused by name. That is one pass over the messages of a
+  request, about 0.1 ms for each 1,000 messages.
+- The note of loaded tools that follows a provider's block is not counted as
+  stored since the compaction, so no automatic compaction starts on it.
+- Before an automatic compaction the provider is asked for a count only when a
+  compaction can follow. Before, a session whose automatic compaction had
+  failed three times still made that request on each turn near the threshold.
+- OpenAI's refusal of an input longer than the window has the type
+  `ContextTooLongError` also when it comes as status 400.
+- `Session#context_level`, `Session#tail_tokens` and
+  `Session#grown_since_compaction?`, and `Compaction.level`,
+  `Compaction.tail_tokens`, `Compaction.count` and `Compaction#keep_within`,
+  are the readings the agent and the compactor work from. `Compactor::Text`
+  builds the text a summarizer reads. `ContextTooLongError.from` gives a
+  provider's error that type. A custom provider answers `summary_after_kept?`
+  with true to have Mistri's own summary placed after the turns it leaves.
 - A provider's own compaction that ends at the output limit is followed by
   the summary from the text. Before, the conversation was asked again with
   the same thinking and the same limit, and the compaction could fail a second
@@ -87,7 +113,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that half is far above `keep_recent:`, and nothing changes.
 - An automatic compaction does not start when nothing has been stored since
   the last one.
-- A worker with no `compaction:` of its own takes its parent's `threshold:`.
+- A worker that runs inline and has no `compaction:` of its own takes its
+  parent's `threshold:`. A worker in the background runs with what the host's
+  runtime factory returns.
   `ToolContext#compaction` is the agent's setting, and `ToolExecutor.call`
   takes `compaction:` to pass one.
 - An agent's compaction asks for its summary with the conversation itself:

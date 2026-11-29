@@ -144,6 +144,10 @@ This seam supports host redaction, retrieval, and deliberate windowing, but it
 is low-level. Preserve message order and every tool-call/result pair. A
 provider will reject a history whose correlation facts were removed.
 
+After a provider's own compaction, the first message holds that provider's
+block or item. Keep it first. Anthropic refuses a request with a message
+before its block.
+
 Current Claude models sign thinking against the preceding prefix. A transform
 that changes between turns, including the periodic reminder below, makes the
 API drop earlier thinking. The run continues and the model reasons again. See

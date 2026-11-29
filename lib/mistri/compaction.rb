@@ -3,10 +3,11 @@
 require "json"
 
 module Mistri
-  # When a session compacts, and how much of it survives. Compaction is
-  # client-side and provider-agnostic: the session's own provider writes a
-  # visible summary, so a host can always show the user exactly what the
-  # model still remembers.
+  # When a session compacts, and how much of it survives. Mistri decides
+  # when, and where the cut is. The provider's own compaction writes the
+  # summary where there is one, and elsewhere the session's provider is
+  # asked for it. A host can show the summary wherever it can be read:
+  # OpenAI's own is sealed.
   #
   # The trigger measures real token accounting, not guesses: the last healthy
   # turn's reported usage, plus an estimate by a rule measured on each

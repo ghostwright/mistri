@@ -490,7 +490,9 @@ in place of the setting's own `instructions:`.
 last answer, and after a compaction the provider's count of what it left.
 What arrived since is estimated by a rule measured on each provider's counts,
 and `estimated` is how many of the tokens that is. Zero means the number is
-the provider's own. `count: true` asks the provider to count the next request.
+the provider's own. The rule was measured on English text and code. Text in
+another script can be estimated at up to 2.9 times the provider's count, so
+the provider is asked for its count sooner. `count: true` asks the provider to count the next request.
 That is one round trip: about 0.1 to 0.5 seconds on Anthropic and Google, and
 about 13 ms for each 1,000 tokens on OpenAI.
 
@@ -525,9 +527,12 @@ is steering, as during any turn. The level is checked between requests. One
 turn with large tool results can pass the threshold by the size of those
 results before the next compaction.
 
-A worker with no `compaction:` of its own starts compacting where its parent
-does: it takes the parent's `threshold:`. Give a worker its own setting to
-change that. A tool reads its agent's setting from `context.compaction`.
+A worker that runs inline and has no `compaction:` of its own starts
+compacting where its parent does: it takes the parent's `threshold:`. Give a
+worker its own setting to change that. A worker in the background runs with
+the `compaction:` that the host's runtime factory returns for it, and with
+the default when the factory returns none. A tool reads its agent's setting
+from `context.compaction`.
 
 The summary is a handoff for the model that resumes: seven fixed sections,
 goal and the requests that shaped the work in the user's words, constraints,
@@ -604,6 +609,11 @@ One case is refused. A session whose latest compaction a provider wrote holds
 that provider's block or item, and no other provider can read it. A run of
 such a session on another provider ends with `Mistri::ConfigurationError`.
 A host that plans to move sessions sets `Compaction.new(native: false)`.
+
+A session can move to another model of the same provider. A Claude model that
+Anthropic writes no compaction for, such as `claude-haiku-4-5`, refuses the
+block, so Mistri sends that model the text of the block as a summary of its
+own.
 
 Completed foreign tool exchanges become a neutral representation when needed.
 In particular, Mistri does not manufacture a signed Gemini function call from

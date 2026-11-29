@@ -172,6 +172,20 @@ class TestContextLevel < Minitest::Test
     assert_nil agent.session.last_compaction
   end
 
+  def test_no_count_is_asked_when_no_compaction_can_follow
+    provider = counting(1_150, turns: [{ text: "first", usage: USAGE }, { text: "second" }])
+    agent = agent_with(provider, window: 1_200, reserve: 100)
+    agent.run("q1 " * 20)
+    3.times do
+      agent.session.append("compaction_failed", "reason" => "provider error",
+                                                "trigger" => "automatic")
+    end
+
+    assert_predicate agent.run("x" * 240), :completed?
+    assert_empty provider.counted
+    assert_nil agent.session.last_compaction
+  end
+
   def test_the_estimate_decides_when_the_count_cannot_be_had
     failing = counting(-> { raise Mistri::ProviderError, "no count" },
                        turns: [{ text: "first", usage: USAGE }, { text: "second" }])

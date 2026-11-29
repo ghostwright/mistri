@@ -299,7 +299,8 @@ module Mistri
             @refused = true
             @refusal = record.dig("delta", "stop_details")
           end
-          return count_compaction(record["usage"]) if reason == "compaction"
+          usage = record["usage"]
+          return count_compaction(usage) if reason == "compaction" || compaction_billed?(usage)
 
           # message_delta usage is cumulative; merge output counts over the
           # opening snapshot rather than summing.
@@ -322,6 +323,12 @@ module Mistri
           spent = Array(usage&.fetch("iterations", nil)).map { |entry| parse_usage(entry) }
           @usage = priced(spent.reduce(Usage.new, :+)) if spent.any?
           @usage_authoritative = spent.any?
+        end
+
+        # A compaction request that ends with no block, as at the output
+        # limit, is billed the same way.
+        def compaction_billed?(usage)
+          Array(usage&.fetch("iterations", nil)).any? { |entry| entry["type"] == "compaction" }
         end
 
         def stop_message(&)

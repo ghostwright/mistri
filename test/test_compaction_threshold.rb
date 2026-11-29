@@ -165,6 +165,26 @@ class TestCompactionThreshold < Minitest::Test
     assert_equal(1, session.entries.count { |entry| entry["type"] == "compaction" })
   end
 
+  def test_the_note_of_loaded_tools_after_a_provider_s_block_is_nothing_new
+    session = Mistri::Session.new(store: Mistri::Stores::Memory.new)
+    call = Mistri::ToolCall.new(id: "c1", name: Mistri::ToolSearch::NAME,
+                                arguments: { "query" => "select:lookup" })
+    [Mistri::Message.user("Find the lookup tool."),
+     Mistri::Message.assistant(content: [call], stop_reason: :tool_use),
+     Mistri::Message.tool(content: "Loaded lookup.", tool_call_id: "c1",
+                          tool_name: Mistri::ToolSearch::NAME, loads: ["lookup"]),
+     Mistri::Message.assistant(content: "Loaded.", stop_reason: :stop),
+     Mistri::Message.user("Now look up order 7.")].each { |turn| session.append_message(turn) }
+    session.checkpoint(summary: "Summary.", kept_from: 4, provider: :anthropic,
+                       block: { "type" => "compaction", "content" => "Summary." })
+
+    assert_equal "loaded_tools", session.entries.last.dig("message", "reminder")
+    refute_predicate session, :grown_since_compaction?
+    session.append_message(Mistri::Message.assistant(content: "Order 7.", stop_reason: :stop))
+
+    assert_predicate session, :grown_since_compaction?
+  end
+
   def test_a_worker_with_no_setting_of_its_own_takes_the_threshold_of_its_parent
     parent = Mistri::Compaction.new(threshold: 0.5, keep_recent: 5_000)
     context = Mistri::ToolContext.new(compaction: parent)

@@ -537,21 +537,23 @@ module Mistri
       @session.pending_inbox.empty?
     end
 
-    # Compact when the context has grown into the reserve. A failed
+    # Compact when the level has passed the threshold. A failed
     # summarization is recorded on the session and skipped here; after
     # AUTOMATIC_ATTEMPTS automatic failures in a row the loop stops paying
-    # for a full-context request every turn, and if the context genuinely
-    # no longer fits, the next turn surfaces the real provider error. The
-    # failure count is read only once the threshold says compaction is due,
-    # so an ordinary turn costs one history read, not two.
+    # for a full-context request every turn, and a turn the provider then
+    # refuses as too long gets its one compaction in run_turn. The session
+    # is read again only once the level could be over the threshold, so an
+    # ordinary turn costs one history read, and the provider is asked for a
+    # count only when a compaction could start.
     def auto_compact(&)
       return nil unless @compaction
 
       threshold = compaction_threshold
       level = threshold && @session.context_level(provider: estimator)
-      return nil unless level && compaction_due?(level, threshold)
+      return nil unless level && near_threshold?(level, threshold)
       return nil unless @session.grown_since_compaction?
       return nil if automatic_compaction_exhausted?
+      return nil unless compaction_due?(level, threshold)
 
       compact_automatically(&)
     end
@@ -561,14 +563,17 @@ module Mistri
                                     max_output: Models.shared_output(@provider.model))
     end
 
-    # A compaction starts on the provider's numbers. Where the reported part
-    # of the level is under the threshold and the estimated part could carry
-    # it over, the provider counts the request, and the count decides.
-    def compaction_due?(level, threshold)
-      return true if level.reported > threshold
-      return false if level.reported + (Compaction::ESTIMATE_SPREAD * level.estimated) <= threshold
+    # True where the estimated part of the level could carry it over the
+    # threshold.
+    def near_threshold?(level, threshold)
+      level.reported + (Compaction::ESTIMATE_SPREAD * level.estimated) > threshold
+    end
 
-      (count_context || level.tokens) > threshold
+    # A compaction starts on the provider's numbers. Where the reported part
+    # of a level near the threshold is under it, the provider counts the
+    # request, and the count decides.
+    def compaction_due?(level, threshold)
+      level.reported > threshold || (count_context || level.tokens) > threshold
     end
 
     # Whose rule estimates what no turn has reported: the provider the next

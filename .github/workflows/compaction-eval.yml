@@ -17,7 +17,7 @@ on:
         description: comma-separated model ids
         default: claude-sonnet-5-5,gpt-6.2-sol,gemini-4-hydrogen
       sizes:
-        description: comma-separated sizes among S, M, L
+        description: comma-separated sizes among S, M, L, XL
         default: S
       repeat:
         description: runs per cell

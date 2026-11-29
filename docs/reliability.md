@@ -569,6 +569,13 @@ with its own count of the input tokens of the request that `stream` would
 send for the same arguments, or with nil. Mistri then reads the context level
 from it where an estimate could not decide. Without it the estimate stands.
 
+A custom provider that writes a compaction itself answers `compacts?` with
+true, takes `compaction: { instructions: }` among the options of `stream`,
+and replies with one `Mistri::Content::Compaction`. One whose API removes the
+reasoning of a turn that follows a summary the caller wrote answers
+`summary_after_kept?` with true, and Mistri then places its own summary
+after the turns it leaves.
+
 To support cost budgets, return true from `prices_usage?` and attach a known
 cost to every response, commonly with `Mistri::Usage#with_cost`. Missing or
 partial pricing then fails closed at runtime.
