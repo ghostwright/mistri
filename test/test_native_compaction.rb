@@ -206,6 +206,43 @@ class TestNativeCompaction < Minitest::Test
     assert_includes session.messages.first.text, "Folded."
   end
 
+  def test_a_text_cannot_fold_a_compaction_its_provider_sealed
+    provider = Compacting.new(native: sealed_reply, turns: [{ text: "The later part." }])
+    session = seeded_session
+    Mistri::Agent.new(provider:, session:, compaction: settings).compact
+    session.append_message(Mistri::Message.user("q3 " * 50))
+    session.append_message(Mistri::Message.assistant(content: "a3", stop_reason: :stop))
+
+    error = assert_raises(Mistri::CompactionError) do
+      Mistri::Compactor.call(session:, provider:, settings:)
+    end
+
+    assert_equal "summarization failed: fake-1: #{Mistri::Compactor::SEALED}", error.message
+    assert_equal Mistri::Usage.zero, error.usage
+    assert_empty provider.requests, "the text was not asked for"
+    assert_equal({ "id" => "cmp_1" }, session.last_compaction["block"])
+    assert_equal :compaction, session.messages.first.content.first.type
+  end
+
+  def test_a_cost_budget_ends_a_compaction_at_a_reply_with_no_priced_usage
+    priced = Mistri::Usage.new(input: 900, output: 30).with_cost(input: 1.0, output: 5.0)
+    refused = Mistri::Message.assistant(content: [], stop_reason: :error, error_message: "refused",
+                                        model: "fake-1")
+    went_on = Mistri::Message.assistant(content: [], stop_reason: :error, error_message: "refused",
+                                        model: "fake-1", usage: priced)
+    asked = [refused, went_on].map do |native|
+      provider = Compacting.new(native:, turns: [{ text: "Summary.", usage: priced }])
+      agent = Mistri::Agent.new(provider:, session: seeded_session, compaction: settings,
+                                budget: Mistri::Budget.new(cost_usd: 10.0))
+      agent.compact
+      provider.requests.length
+    rescue Mistri::CompactionError
+      provider.requests.length
+    end
+
+    assert_equal [0, 1], asked
+  end
+
   def test_the_gem_s_own_summary_stands_after_the_kept_turns_where_the_provider_asks
     session = seeded_session
     after_kept_agent(session, [{ text: "First." }]).compact

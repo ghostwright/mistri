@@ -171,6 +171,10 @@ module Mistri
         PROMPT
       end
 
+    # A compaction its provider sealed has no text, so the text of a
+    # conversation cannot hold what it stands for.
+    SEALED = "the compaction before this one is sealed, and only its own provider can fold it"
+
     class << self
       # Summarize and cut. Returns {summary:, tokens_before:, tokens_after:,
       # usage:, duration:}, or nil when there is nothing worth compacting.
@@ -292,6 +296,8 @@ module Mistri
       def asks_for(provider, settings, request, (sent, head, earlier), focus)
         previous = earlier&.fetch("summary", nil)
         asks = { text: lambda { |summarizer|
+          next [sealed(summarizer)] if earlier&.key?("block") && previous.nil?
+
           room = room_for(summarizer, settings, own: summarizer.equal?(provider))
           read_in_parts(summarizer, settings, [head, previous, focus], room)
         } }
@@ -303,6 +309,13 @@ module Mistri
         native = settings.native && provider.respond_to?(:compacts?) && provider.compacts?
         asks[:native] = arguments.merge(compaction: { instructions: prompt }) if native
         asks.merge(closing: closing_request(provider, arguments, prompt))
+      end
+
+      # A summary asked with the text would leave a sealed compaction out of
+      # replay without a word. No request is made, so nothing is billed.
+      def sealed(summarizer)
+        Message.assistant(content: [], stop_reason: StopReason::ERROR, error_message: SEALED,
+                          model: summarizer.model, usage: Usage.zero)
       end
 
       def closing_prompt(earlier)
@@ -361,7 +374,8 @@ module Mistri
         usage = nil
         failures = []
         summarizers.each_with_index do |summarizer, position|
-          replies = summarize(summarizer, settings, position.zero? ? asks : asks.slice(:text))
+          replies = summarize(summarizer, settings, position.zero? ? asks : asks.slice(:text),
+                              budget)
           reply = replies.last
           reply = reply.with(model: summarizer.model) unless reply.model
           measured = replies.map { |given| given.usage || Usage.new }.reduce(:+)
@@ -385,20 +399,28 @@ module Mistri
       # request to repeat: each is given the text. So is a provider whose
       # reply went on with the conversation, which is the request failing and
       # not the model, a provider that refused the messages as longer than
-      # its window, and one whose own compaction ran out of output. Returns
-      # each reply that was given.
-      def summarize(provider, settings, asks)
+      # its window, and one whose own compaction ran out of output. Under a
+      # cost budget a reply with no priced usage is the last request, as it
+      # is the last attempt before a fallback. Returns each reply that was
+      # given.
+      def summarize(provider, settings, asks, budget = nil)
         overrides = request_overrides(provider, settings)
         replies = []
         if asks[:native]
           replies << provider.stream(**asks[:native], max_tokens: overrides[:max_tokens])
           return replies unless (asks[:refused] = summary_failure(replies.last))
         end
-        if asks[:closing] && !text_next?(replies.last)
+        if asks[:closing] && !text_next?(replies.last) && priced?(budget, replies)
           replies << provider.stream(**asks[:closing], max_tokens: overrides[:max_tokens])
           return replies unless went_on?(replies.last) || too_long?(replies.last)
         end
+        return replies unless priced?(budget, replies)
+
         replies.concat(asks[:text].call(provider))
+      end
+
+      def priced?(budget, replies)
+        !budget&.cost? || replies.all? { |reply| reply.usage&.cost&.known? }
       end
 
       def went_on?(reply) = reply.stop_reason == StopReason::TOOL_USE || reply.tool_calls?

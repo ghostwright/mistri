@@ -400,7 +400,11 @@ decides where to cut and ends the request with the trigger. The reply is one
 sealed item that only OpenAI can read. It is stored as it came and sent back
 first, and the kept turns after it keep their reasoning. Nobody can read this
 summary: `event.content` and the entry's `"summary"` are nil, and
-`instructions:` do not reach it.
+`instructions:` do not reach it. Only OpenAI can fold the item into a later
+compaction, in its own compaction or in a request that repeats the
+conversation. A summary that has to be asked with Mistri's text, as from a
+fallback summarizer or outside an agent, fails with a reason, and the session
+stays as it was.
 
 `Compaction.new(native: false)` asks for Mistri's own summary instead. On
 OpenAI that summary stands after the turns it leaves and not before them,
@@ -459,8 +463,9 @@ compaction entry records which model wrote the summary, and the `:compaction`
 event carries that reply in `event.message` (so a serialized event repeats the
 summary once). When both fail, the one `compaction_failed` entry names each
 model with its reason, and the usage of both attempts is counted. An attempt
-that reports no usage counts as unknown cost. Under a cost budget an unpriced
-attempt ends compaction before the fallback can spend, and the agent validates
+that reports no usage counts as unknown cost. Under a cost budget a reply with
+no priced usage ends compaction before another request or the fallback can
+spend, and the agent validates
 the fallback's pricing at construction, so give a cost-budgeted agent an
 explicitly configured provider with a deterministic service tier rather than
 a model id.
