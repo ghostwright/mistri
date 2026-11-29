@@ -143,19 +143,33 @@ module Mistri
       #{LENGTH_RULE}
     PROMPT
 
-    CLOSING_UPDATE_PROMPT = <<~PROMPT.freeze
-      #{CLOSING_NOTE}
+    SUMMARY_FIRST = <<~PLACE
       The conversation begins with the last handoff summary, which stands for everything
       before it. The messages after it are new.
+    PLACE
 
-      Write the new handoff summary for another model that will resume this work with only
-      your summary and the last few turns, using the same seven sections and headings as the
-      previous summary:
+    # Where the provider asks for it, the last summary stands behind the
+    # turns that were kept when it was written.
+    SUMMARY_AFTER_KEPT = <<~PLACE
+      The conversation holds the last handoff summary, behind the turns that were kept when
+      it was written. It stands for everything before the conversation's first message.
+      Every other message is new, whether it comes before that summary or after it.
+    PLACE
 
-      #{HEADINGS}
-      #{FOLD_RULES}
-      #{LENGTH_RULE}
-    PROMPT
+    CLOSING_UPDATE_PROMPT, CLOSING_UPDATE_AFTER_PROMPT =
+      [SUMMARY_FIRST, SUMMARY_AFTER_KEPT].map do |place|
+        <<~PROMPT.freeze
+          #{CLOSING_NOTE}
+          #{place}
+          Write the new handoff summary for another model that will resume this work with only
+          your summary and the last few turns, using the same seven sections and headings as the
+          previous summary:
+
+          #{HEADINGS}
+          #{FOLD_RULES}
+          #{LENGTH_RULE}
+        PROMPT
+      end
 
     class << self
       # Summarize and cut. Returns {summary:, tokens_before:, tokens_after:,
@@ -284,11 +298,17 @@ module Mistri
         return asks unless request
 
         arguments = request.call(sent)
-        prompt = earlier ? CLOSING_UPDATE_PROMPT : CLOSING_CHECKPOINT_PROMPT
+        prompt = closing_prompt(earlier)
         prompt += "\nAdditional focus: #{focus}\n" if focus
         native = settings.native && provider.respond_to?(:compacts?) && provider.compacts?
         asks[:native] = arguments.merge(compaction: { instructions: prompt }) if native
         asks.merge(closing: closing_request(provider, arguments, prompt))
+      end
+
+      def closing_prompt(earlier)
+        return CLOSING_CHECKPOINT_PROMPT unless earlier
+
+        earlier["after"] ? CLOSING_UPDATE_AFTER_PROMPT : CLOSING_UPDATE_PROMPT
       end
 
       # The conversation up to the cut as its turns sent it, with the summary

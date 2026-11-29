@@ -48,7 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On OpenAI the summary Mistri writes itself now stands after the turns it
   leaves. GPT-6.2 removes the reasoning of a turn that follows a summary the
   caller wrote. The entry of such a compaction holds `"after" => true`, and an
-  earlier entry replays as it did.
+  earlier entry replays as it did. The next summary request says where that
+  summary stands, so the kept turns before it are folded in.
 - On Claude, Anthropic writes a compaction's summary in its own compaction on
   demand, on its own origin and on the models its page lists. Mistri still
   decides the cut and gives its summary prompt as the instructions. The block

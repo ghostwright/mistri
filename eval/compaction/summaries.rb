@@ -37,9 +37,7 @@ module CompactionEval
       end
 
       def closing?(message)
-        asked = message.text.to_s
-        [Mistri::Compactor::CLOSING_CHECKPOINT_PROMPT,
-         Mistri::Compactor::CLOSING_UPDATE_PROMPT].any? { |prompt| asked.start_with?(prompt) }
+        message.text.to_s.start_with?(Mistri::Compactor::CLOSING_NOTE)
       end
 
       def conversation(messages)

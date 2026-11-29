@@ -235,6 +235,8 @@ class TestNativeCompaction < Minitest::Test
 
     assert_equal "q2", sent.first
     assert_includes sent[2], "First."
+    assert_equal Mistri::Compactor::CLOSING_UPDATE_AFTER_PROMPT, sent.last
+    assert_includes sent.last, "whether it comes before that summary or after it"
     assert_includes session.messages.last.text, "Second."
     refute(text.any? { |message| message.text.to_s.include?("Second.") })
   end
