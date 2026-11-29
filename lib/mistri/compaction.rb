@@ -190,10 +190,15 @@ module Mistri
         tails
       end
 
-      # The provider's own count of the input tokens of a request. Nil when
-      # the provider has none or the count fails: an estimate stands then.
+      # The provider's own count of the input tokens of a request. A call that
+      # still waits for its result is counted with an empty one, because
+      # Anthropic and OpenAI refuse to count a history that leaves a call
+      # unanswered. Nil when the provider has none or the count fails: an
+      # estimate stands then.
       def count(provider, request)
-        provider.count_tokens(**request) if provider.respond_to?(:count_tokens)
+        return nil unless provider.respond_to?(:count_tokens)
+
+        provider.count_tokens(**request, messages: answered(request.fetch(:messages)))
       rescue Error
         nil
       end
@@ -208,6 +213,20 @@ module Mistri
       end
 
       private
+
+      def answered(messages)
+        turn = messages.rindex(&:assistant?)
+        return messages unless turn
+
+        results = messages.drop(turn + 1).take_while(&:tool?).map(&:tool_call_id)
+        waiting = messages[turn].tool_calls.reject { |call| results.include?(call.id) }
+        return messages if waiting.empty?
+
+        empty = waiting.map do |call|
+          Message.tool(content: "", tool_call_id: call.id, tool_name: call.name)
+        end
+        messages.dup.insert(turn + 1 + results.length, *empty)
+      end
 
       def reported(message)
         return nil unless message.assistant? && message.usage

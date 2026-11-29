@@ -493,6 +493,9 @@ Mistri asks for that count itself in two places: once in each compaction, and
 before an automatic compaction when the reported part of the level is under
 the threshold and twice the estimated part would reach it. A provider on
 another `origin:` is not asked, and a count that fails leaves the estimate.
+A call that waits for an approval has no result yet, and Anthropic and OpenAI
+refuse to count such a history. So the count answers each waiting call with an
+empty result.
 
 `keep_recent:` is measured from the prompts the turns reported, so a
 compaction keeps about that many tokens as the provider counts them.

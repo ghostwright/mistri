@@ -213,6 +213,44 @@ class TestContextLevel < Minitest::Test
     assert_includes provider.counted.last.map(&:text).join, "Mind the gap."
   end
 
+  def test_a_call_that_waits_is_counted_with_an_empty_result
+    read = Mistri::ToolCall.new(id: "c0", name: "read", arguments: {})
+    file = Mistri::ToolCall.new(id: "c1", name: "file_report", arguments: {})
+    history = [Mistri::Message.user("q1"),
+               Mistri::Message.assistant(content: [read, file], stop_reason: :tool_use),
+               Mistri::Message.tool(content: "read it", tool_call_id: "c0"),
+               Mistri::Message.user("a note")]
+    provider = counting(77, turns: [])
+
+    assert_equal 77, Mistri::Compaction.count(provider, { messages: history })
+    counted = provider.counted.last
+
+    assert_equal %i[user assistant tool tool user], counted.map(&:role)
+    assert_equal ["c1", "file_report", ""],
+                 [counted[3].tool_call_id, counted[3].tool_name, counted[3].text]
+    assert_equal 4, history.length
+  end
+
+  def test_a_compaction_while_a_call_waits_stores_the_count_of_what_it_leaves
+    provider = counting(654, turns: [{ text: "first " * 60, usage: USAGE },
+                                     { tool_calls: [{ name: "file_report", arguments: {} }],
+                                       usage: USAGE },
+                                     { text: "Summary." }])
+    report = Mistri::Tool.define("file_report", "Files a report.", needs_approval: true) { "filed" }
+    agent = Mistri::Agent.new(provider:, tools: [report],
+                              compaction: Mistri::Compaction.new(window: 100_000, keep_recent: 10))
+    agent.run("q1 " * 50)
+    parked = agent.run("q2")
+
+    assert_predicate parked, :awaiting_approval?
+    refute_nil agent.compact
+    assert_equal 654, agent.session.last_compaction["tokens_after"]
+    waiting = provider.counted.last.last
+
+    assert_equal [:tool, parked.pending.first.id, ""],
+                 [waiting.role, waiting.tool_call_id, waiting.text]
+  end
+
   def test_context_usage_keeps_the_estimate_when_the_provider_cannot_count
     busy = counting(-> { raise ThreadError, "deadlock; recursive locking" },
                     turns: [{ text: "first", usage: USAGE }])

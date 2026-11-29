@@ -111,7 +111,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `tokens_after` on its entry, and the level reads it until a turn reports.
   Before, the level after a compaction was an estimate that left out the
   system prompt and the tools, and read as 36 to 74 percent of the provider's
-  count.
+  count. A call that waits for an approval is counted with an empty result,
+  because Anthropic and OpenAI refuse to count a history that leaves a call
+  unanswered.
 - `keep_recent:` is measured from the prompts the turns reported. Before, a
   compaction asked to keep 20,000 tokens kept 22,750 on Claude, 39,462 on GPT
   and 52,960 on Gemini.
