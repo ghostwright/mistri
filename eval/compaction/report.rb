@@ -8,7 +8,7 @@ module CompactionEval
   # (a baseline and a candidate prompt, usually).
   module Report
     # A cell is everything that must agree before two rows are comparable.
-    KEY = %i[model scenario size mode reader folds].freeze
+    KEY = %i[model scenario size mode summary reader folds].freeze
     COLUMNS = ["model", "scenario", "size", "mode", "probes", "changed", "deep", "continuation",
                "literal", "unsupported", "resumability", "summary tok", "before -> after",
                "compaction $", "total $"].freeze
@@ -229,7 +229,7 @@ module CompactionEval
 
     def cells(group)
       first = group.first
-      [first[:model], first[:scenario], first[:size], first[:mode],
+      [first[:model], first[:scenario], first[:size], mode_of(first),
        pct(mean(group, :probe_accuracy)), pct(mean(group, :changed_accuracy)),
        pct(mean(group) { |row| deep(row) }),
        pct(mean(group) { |row| continued(row) }), pct(mean(group, :literal_recall)),
@@ -238,6 +238,13 @@ module CompactionEval
        summary_tokens(group), compression(group),
        money(mean(group) { |row| compaction_cost(row) }),
        money(mean(group) { |row| total_cost(row) })]
+    end
+
+    # A compacted row says how its summary was made when it is not the
+    # provider's own.
+    def mode_of(row)
+      made = row[:summary].to_s
+      made.empty? || made == "provider" ? row[:mode] : "#{row[:mode]} (#{made})"
     end
 
     def misses(rows)

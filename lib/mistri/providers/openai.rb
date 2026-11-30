@@ -16,6 +16,8 @@ module Mistri
     class OpenAI
       DEFAULT_ORIGIN = "https://api.openai.com"
       DEFAULT_REASONING = { summary: "auto" }.freeze
+      # What the count endpoint takes of a request's body.
+      COUNTED = %i[model input instructions tools reasoning text].freeze
 
       def initialize(api_key:, model: "gpt-6.1-sol", origin: DEFAULT_ORIGIN,
                      reasoning: DEFAULT_REASONING, service_tier: nil,
@@ -57,6 +59,16 @@ module Mistri
       # and the system prompt as instructions.
       def system_messages? = @official
 
+      # The API writes a compaction itself when a request ends with a
+      # trigger, for every model it serves. The compactor calls stream with
+      # compaction:, and the reply holds one Content::Compaction that only
+      # the API can read.
+      def compacts? = @official
+
+      # The API removes the reasoning of a turn that follows a summary the
+      # caller wrote, so such a summary is placed after the turns it leaves.
+      def summary_after_kept? = true
+
       def stream(messages:, system: nil, tools: [], signal: nil, **overrides, &emit)
         delivery = EventDelivery.wrap(emit)
         model = overrides.fetch(:model, @model)
@@ -73,16 +85,37 @@ module Mistri
       rescue EventDelivery::Failure => e
         raise EventDelivery.unwrap(e, delivery)
       rescue Error => e
-        assembler.fail_stream(e, &emit)
+        assembler.fail_stream(too_long(e), &emit)
+      end
+
+      # The API's own count of the input tokens of the request that stream
+      # would send for the same arguments. It takes about 13 ms for each
+      # 1,000 tokens. Nil on another origin, which may not have the endpoint.
+      def count_tokens(messages:, system: nil, tools: [], **overrides)
+        return nil unless @official
+
+        model = overrides.fetch(:model, @model)
+        body = build_body(model, messages, system, tools, overrides).slice(*COUNTED)
+        @transport.post("/v1/responses/input_tokens", body:, headers:).fetch("input_tokens")
       end
 
       def close = @transport.close
 
       private
 
+      # The API refused each streamed request that was longer than the window
+      # inside the stream. A request that is not streamed is refused with
+      # status 400 and the same code, and that form has the same type.
+      def too_long(error)
+        ContextTooLongError.from(error) do |status, body|
+          status == 400 && body.include?("context_length_exceeded")
+        end
+      end
+
       def official_origin?(origin) = origin.to_s.delete_suffix("/") == DEFAULT_ORIGIN
 
       def build_body(model, messages, system, tools, overrides)
+        Content.refuse_foreign_compaction!(messages, :openai)
         input = Serializer.input_items(messages,
                                        deferred: overrides.fetch(:deferred_tools, []),
                                        system_messages: system_messages?)
@@ -94,7 +127,8 @@ module Mistri
         body[:service_tier] = service_tier if service_tier
         reasoning = overrides.fetch(:reasoning, @reasoning)
         body[:reasoning] = reasoning if reasoning
-        body[:max_output_tokens] = overrides[:max_tokens] if overrides[:max_tokens]
+        compact(body, overrides)
+        body[:prompt_cache_options] = { mode: "explicit" } if writes_no_cache?(model, overrides)
         if (schema = overrides[:output_schema])
           body[:text] = { format: { type: "json_schema", name: "output", strict: true,
                                     schema: Schema.strict(schema, all_required: true) } }
@@ -111,6 +145,21 @@ module Mistri
         else
           body[:instructions] = system
         end
+      end
+
+      # A trigger as the last input item asks for a compaction in place of an
+      # answer. The API takes no instructions for it, and refuses an output
+      # limit under 20,000 tokens, so none is sent.
+      def compact(body, overrides)
+        return body[:input] << { type: "compaction_trigger" } if overrides[:compaction]
+
+        body[:max_output_tokens] = overrides[:max_tokens] if overrides[:max_tokens]
+      end
+
+      # A request of one kind, such as a summary, would pay to write a cache
+      # that nothing reads. The explicit mode with no breakpoint writes none.
+      def writes_no_cache?(model, overrides)
+        overrides[:cache] == false && @official && Models.cache_options?(model)
       end
 
       def headers

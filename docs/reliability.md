@@ -127,6 +127,12 @@ The subscriber receives `:retry` with `attempt`, `max_attempts`, and `delay`.
 Only the accepted provider attempt's `:done` or `:error` event is released, so a
 recovered retry does not flash a terminal failure and then retract it.
 
+A request that a provider refuses as longer than the model's context window is
+not retried as it is. Its error has the type `ContextTooLongError`, and an
+agent with compaction compacts once and sends the turn again. See
+[Compaction](sessions.md#compaction). A custom provider reports the same type
+in the error of its errored message to get the same recovery.
+
 MCP `tools/call` is intentionally different. Once sent, a missing response is
 an ambiguous side effect and is not replayed by the Client. The Agent bridge
 returns that exception as an error-marked tool result. See
@@ -557,6 +563,18 @@ message, unless the provider answers `system_messages?` with true; see
 Custom providers may return `native_output_schema(schema)` when they can enforce
 the requested task contract. Returning nil leaves the prompt and local
 validation path intact.
+
+A custom provider may answer `count_tokens(messages:, system:, tools:, **)`
+with its own count of the input tokens of the request that `stream` would
+send for the same arguments, or with nil. Mistri then reads the context level
+from it where an estimate could not decide. Without it the estimate stands.
+
+A custom provider that writes a compaction itself answers `compacts?` with
+true, takes `compaction: { instructions: }` among the options of `stream`,
+and replies with one `Mistri::Content::Compaction`. One whose API removes the
+reasoning of a turn that follows a summary the caller wrote answers
+`summary_after_kept?` with true, and Mistri then places its own summary
+after the turns it leaves.
 
 To support cost budgets, return true from `prices_usage?` and attach a known
 cost to every response, commonly with `Mistri::Usage#with_cost`. Missing or

@@ -19,9 +19,12 @@ module Mistri
       # API instead of failing the request and every request after it.
       DROP_STALE_THINKING = { block_binding: { prefix_mismatch_behavior: "drop_block" } }.freeze
       BINDING_BETA = "thinking-binding-controls-2026-08-01"
+      COMPACTION_BETA = "compact-2026-09-04"
 
       # Messages API parameters passed through verbatim from a stream override.
       PASSTHROUGH = %i[temperature top_p top_k stop_sequences metadata tool_choice].freeze
+      # What the count endpoint takes of a request's body.
+      COUNTED = %i[model messages system tools thinking tool_choice output_config].freeze
       # The ceiling for an uncatalogued model: high enough for headroom, low
       # enough that every current model accepts it. Catalog a model to unlock
       # its real output limit.
@@ -68,6 +71,11 @@ module Mistri
       # text of a user turn.
       def system_messages?(model = @model) = @official && Models.system_messages?(model)
 
+      # The API writes a compaction's summary itself for these models. The
+      # compactor then calls stream with compaction: { instructions: }, and
+      # the reply holds one Content::Compaction and no answer.
+      def compacts?(model = @model) = @official && Models.compaction?(model)
+
       def stream(messages:, system: nil, tools: [], signal: nil, **overrides, &emit)
         delivery = EventDelivery.wrap(emit)
         model = overrides.fetch(:model, @model)
@@ -84,26 +92,49 @@ module Mistri
       rescue EventDelivery::Failure => e
         raise EventDelivery.unwrap(e, delivery)
       rescue Error => e
-        assembler.fail_stream(e, &emit)
+        assembler.fail_stream(too_long(e), &emit)
+      end
+
+      # The API's own count of the input tokens of the request that stream
+      # would send for the same arguments. It is free and has its own rate
+      # limit. Nil on another origin, which may not have the endpoint.
+      def count_tokens(messages:, system: nil, tools: [], **overrides)
+        return nil unless @official
+
+        model = overrides.fetch(:model, @model)
+        body = build_body(model, messages, system, tools, overrides).slice(*COUNTED)
+        @transport.post("/v1/messages/count_tokens", body:, headers: headers(body))
+                  .fetch("input_tokens")
       end
 
       def close = @transport.close
 
       private
 
+      # The API refuses an input longer than the window with status 400 and
+      # "prompt is too long", and a request of too many bytes with 413.
+      def too_long(error)
+        ContextTooLongError.from(error) do |status, body|
+          status == 413 || (status == 400 && body.include?("prompt is too long"))
+        end
+      end
+
       def official_origin?(origin) = origin.to_s.delete_suffix("/") == DEFAULT_ORIGIN
 
       def build_body(model, messages, system, tools, overrides)
+        Content.refuse_foreign_compaction!(messages, :anthropic)
+        messages = Serializer.without_blocks(messages) unless compacts?(model)
         definitions = Serializer.tools(tools, overrides[:deferred_tools])
         deferred = Serializer.referable(definitions)
+        cache = overrides.fetch(:cache, @cache)
         body = {
           model: model,
           max_tokens: max_tokens_for(model, overrides),
           stream: true,
-          messages: Serializer.messages(messages, cache: @cache, deferred:,
+          messages: Serializer.messages(messages, cache:, deferred:,
                                                   system_messages: system_messages?(model))
         }
-        system_blocks = Serializer.system_blocks(system, cache: @cache)
+        system_blocks = Serializer.system_blocks(system, cache:)
         body[:system] = system_blocks if system_blocks
         body[:tools] = definitions if definitions.any?
         service_tier = overrides.fetch(:service_tier, @service_tier)
@@ -113,6 +144,9 @@ module Mistri
         if (schema = overrides[:output_schema])
           body[:output_config] = { format: { type: "json_schema",
                                              schema: Schema.strict(schema) } }
+        end
+        if (compaction = overrides[:compaction])
+          body[:compaction] = { type: "summarize", **compaction.compact }
         end
         body.merge(PASSTHROUGH.each_with_object({}) do |key, params|
           params[key] = overrides[key] if overrides.key?(key)
@@ -142,9 +176,14 @@ module Mistri
         end
       end
 
+      # The API asks for the compaction header on the request that writes a
+      # block and on every later one that carries it.
       def headers(body)
+        betas = []
+        betas << BINDING_BETA if body.dig(:thinking, :block_binding)
+        betas << COMPACTION_BETA if body[:compaction] || Serializer.compacted?(body[:messages])
         headers = { "x-api-key" => @api_key, "anthropic-version" => VERSION_HEADER }
-        headers["anthropic-beta"] = BINDING_BETA if body.dig(:thinking, :block_binding)
+        headers["anthropic-beta"] = betas.join(",") if betas.any?
         headers
       end
     end

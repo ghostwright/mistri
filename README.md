@@ -197,14 +197,16 @@ background job, or a test.
 ## Long conversations and structured tasks
 
 Compaction is on by default for models with a known context window: near the
-limit, Mistri asks the provider for a visible summary and continues from it,
-while the exact history stays in the store. Task mode requires a final JSON
-value matching a schema, validated locally whenever the run completes
-normally.
+limit, a summary takes the place of the earlier turns and the run continues
+from it, while the exact history stays in the store. On Claude and GPT the
+provider's own compaction writes it, and elsewhere Mistri asks for it. Task
+mode requires a final JSON value matching a schema, validated locally whenever
+the run completes normally.
 
 ```ruby
 agent.context_usage
-# => { tokens: 141_000, window: 1_000_000, fraction: 0.141 }
+# => { tokens: 141_000, window: 1_000_000, fraction: 0.141, estimated: 0,
+#      threshold: 867_904, remaining: 726_904 }
 
 schema = {
   type: "object",

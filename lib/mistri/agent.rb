@@ -152,22 +152,34 @@ module Mistri
       end
     end
 
-    # How full the context is: {tokens:, window:, fraction:}. Hosts render
-    # meters and near-limit warnings from this; window is nil for models the
-    # catalog does not know unless Compaction#window supplies one.
-    def context_usage
-      tokens = @session.context_tokens
+    # How full the context is: {tokens:, window:, fraction:, estimated:,
+    # threshold:, remaining:}. Hosts render meters and near-limit warnings
+    # from this; window is nil for models the catalog does not know unless
+    # Compaction#window supplies one. estimated is how many of the tokens are
+    # the gem's estimate: zero when the number is the provider's own, as it
+    # is after each answer. threshold is the level where a compaction starts
+    # and remaining the tokens left until it, both nil when nothing starts
+    # one. count: true asks the provider to count the next request, which
+    # takes one round trip; when it cannot, the estimate stands.
+    def context_usage(count: false)
+      level = @session.context_level(provider: estimator)
+      counted = count_context if count
+      tokens = counted || level.tokens
       window = context_window
-      { tokens: tokens, window: window,
-        fraction: window && (tokens.to_f / window).round(3) }
+      threshold = compaction_threshold
+      { tokens: tokens, window: window, fraction: window && (tokens.to_f / window).round(3),
+        estimated: counted ? 0 : level.estimated, threshold: threshold,
+        remaining: threshold && [threshold - tokens, 0].max }
     end
 
     # Compact now (a UI button, a pre-flight trim before a big task). Returns
     # the Compactor result, or nil when there is nothing worth compacting.
-    def compact(&)
+    # instructions is a focus for this one summary.
+    def compact(instructions: nil, &)
       exclusive do
-        Compactor.call(session: @session, provider: @provider,
-                       settings: @compaction || Compaction.new, budget: @budget, &)
+        Compactor.call(session: @session, provider: @provider, budget: @budget,
+                       settings: @compaction || Compaction.new, request: method(:request_for),
+                       instructions:, &)
       end
     end
 
@@ -525,32 +537,73 @@ module Mistri
       @session.pending_inbox.empty?
     end
 
-    # Compact when the context has grown into the reserve. A failed
+    # Compact when the level has passed the threshold. A failed
     # summarization is recorded on the session and skipped here; after
     # AUTOMATIC_ATTEMPTS automatic failures in a row the loop stops paying
-    # for a full-context request every turn, and if the context genuinely
-    # no longer fits, the next turn surfaces the real provider error. The
-    # failure count is read only once the threshold says compaction is due,
-    # so an ordinary turn costs one history read, not two.
+    # for a full-context request every turn, and a turn the provider then
+    # refuses as too long gets its one compaction in run_turn. The session
+    # is read again only once the level could be over the threshold, so an
+    # ordinary turn costs one history read, and the provider is asked for a
+    # count only when a compaction could start.
     def auto_compact(&)
       return nil unless @compaction
 
-      tokens = @session.context_tokens
-      return nil unless @compaction.needed?(tokens, context_window,
-                                            max_output: Models.shared_output(@provider.model))
+      threshold = compaction_threshold
+      level = threshold && @session.context_level(provider: estimator)
+      return nil unless level && near_threshold?(level, threshold)
+      return nil unless @session.grown_since_compaction?
       return nil if automatic_compaction_exhausted?
+      return nil unless compaction_due?(level, threshold)
 
       compact_automatically(&)
     end
 
-    def automatic_compaction_exhausted?
-      @session.compaction_failures(trigger: :automatic) >= Compaction::AUTOMATIC_ATTEMPTS
+    def compaction_threshold
+      @compaction&.threshold_tokens(context_window,
+                                    max_output: Models.shared_output(@provider.model))
     end
 
-    def compact_automatically(&emit)
+    # True where the estimated part of the level could carry it over the
+    # threshold.
+    def near_threshold?(level, threshold)
+      level.reported + (Compaction::ESTIMATE_SPREAD * level.estimated) > threshold
+    end
+
+    # A compaction starts on the provider's numbers. Where the reported part
+    # of a level near the threshold is under it, the provider counts the
+    # request, and the count decides.
+    def compaction_due?(level, threshold)
+      level.reported > threshold || (count_context || level.tokens) > threshold
+    end
+
+    # Whose rule estimates what no turn has reported: the provider the next
+    # request goes to.
+    def estimator = Models.find(@provider.model)&.provider
+
+    # The arguments of the stream call a turn would make for these messages.
+    def request_for(messages)
+      history = @transform_context.reduce(messages) { |held, transform| transform.call(held) }
+      history = Reminder.as_user_turns(history) unless system_messages?
+      { messages: history, system: @system, **tool_options(history) }
+    end
+
+    # The provider's count of the request the next turn would send. Nil when
+    # it cannot be had, as from inside a subscriber of a running stream.
+    def count_context
+      Compaction.count(@provider, request_for(@session.messages))
+    rescue ThreadError
+      nil
+    end
+
+    def automatic_compaction_exhausted?(trigger = :automatic)
+      @session.compaction_failures(trigger:) >= Compaction::AUTOMATIC_ATTEMPTS
+    end
+
+    def compact_automatically(trigger: :automatic, &emit)
       delivery = EventDelivery.wrap(emit)
       Compactor.call(session: @session, provider: @provider, settings: @compaction,
-                     trigger: :automatic, budget: @budget, &delivery)
+                     trigger:, budget: @budget, request: method(:request_for),
+                     &delivery)
     rescue EventDelivery::Failure => e
       raise EventDelivery.unwrap(e, delivery)
     rescue CompactionError => e
@@ -584,17 +637,17 @@ module Mistri
     # (:done or :error) holds at a gate, so retries stay invisible to the
     # model and a recovered retry never shows the subscriber an error it
     # walks back. Only the accepted attempt persists and terminates.
+    #
+    # A turn the provider refuses as longer than the model's window gets one
+    # compaction and is sent again, once in a turn.
     def run_turn(signal, output_schema = nil, &emit)
       replayed = @session.messages
       said = said_since_user(replayed)
-      history = noting_scratchpad(sending_instructions(listing_deferred_tools(replayed)))
-      history = @transform_context.reduce(history) do |messages, transform|
-        transform.call(messages)
-      end
-      history = Reminder.as_user_turns(history) unless system_messages?
+      history = history_of(replayed)
       attempt = 0
       usage = Usage.zero
       schema = provider_output_schema(output_schema)
+      shortened = nil
       loop do
         held = nil
         gate = emit && ->(event) { event.terminal? ? held = event : emit.call(event) }
@@ -613,11 +666,42 @@ module Mistri
           wait(pause, signal)
           next unless signal&.aborted?
         end
+        if (shortened = shortened ? nil : shorten_after_refusal(message, attempt, &emit))
+          usage += shortened[:usage]
+          next history = history_of(@session.messages) if shortened[:tokens_after]
+        end
         emit&.call(held) if held
         @session.append_message(message)
         reserve_tool_call_ids(message.tool_calls)
         return [message, usage, said]
       end
+    end
+
+    def history_of(replayed)
+      history = noting_scratchpad(sending_instructions(listing_deferred_tools(replayed)))
+      history = @transform_context.reduce(history) do |messages, transform|
+        transform.call(messages)
+      end
+      system_messages? ? history : Reminder.as_user_turns(history)
+    end
+
+    # The provider refused the turn as longer than the model's window, so the
+    # level the gem held was too low or the window is another model's. One
+    # compaction, whatever the level says. The refused attempt is recorded
+    # as a retry, as any attempt that is thrown away. Nil when the refusal
+    # is another one or nothing can be compacted; a failed compaction returns
+    # its usage alone, and the refusal stands.
+    def shorten_after_refusal(message, attempt, &)
+      return nil unless @compaction && ErrorData.too_long?(message.error)
+      return nil if automatic_compaction_exhausted?(:overflow)
+
+      compacted = compact_automatically(trigger: :overflow, &)
+      return nil unless compacted
+
+      compacted = compacted.merge(usage: compacted[:usage] || Usage.new)
+      validate_usage!(compacted[:usage], kind: "compaction", &)
+      record_retry(message, message.error, attempt, 0.0, &) if compacted[:tokens_after]
+      compacted
     end
 
     # A provider that does not state that it takes a system message in a
@@ -770,7 +854,7 @@ module Mistri
       note = format("attempt %<attempt>d failed (%<reason>s); retrying in %<pause>.1fs",
                     attempt: attempt, reason: reason, pause: pause)
       emit&.call(Event.new(type: :retry, content: note, attempt: attempt,
-                           max_attempts: @retries.attempts, delay: pause.round(2),
+                           max_attempts: @retries&.attempts, delay: pause.round(2),
                            message: message))
     end
 
@@ -1290,6 +1374,7 @@ module Mistri
                                                              app: @context,
                                                              result_limit_for: limits(among, spent),
                                                              scratchpad: @scratchpad,
+                                                             compaction: @compaction,
                                                              prepared_arguments: true)
     end
 
@@ -1362,7 +1447,8 @@ module Mistri
 
     def hook_context(signal, emit)
       ToolContext.new(session: @session, signal: signal, emit: EventDelivery.wrap(emit),
-                      app: @context, scratchpad: @scratchpad)
+                      app: @context, scratchpad: @scratchpad,
+                      compaction: @compaction)
     end
 
     # The tool message carries both channels; the :tool_result event exposes

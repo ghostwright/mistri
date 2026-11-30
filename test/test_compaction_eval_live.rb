@@ -15,7 +15,7 @@ class TestCompactionEvalLive < Minitest::Test
   end
 
   def test_one_cell_runs_end_to_end_on_sonnet_with_astra_judging
-    runner = CompactionEval::Runner.new(models: ["claude-sonnet-5"], scenarios: ["ledger_export"],
+    runner = CompactionEval::Runner.new(models: ["claude-sonnet-5-5"], scenarios: ["ledger_export"],
                                         sizes: ["S"], io: StringIO.new)
 
     row = runner.run.first
@@ -24,7 +24,7 @@ class TestCompactionEvalLive < Minitest::Test
     assert_empty row.dig(:compactions, 0, :facts_kept)
     assert_operator row[:probe_accuracy], :>=, 0.5
     assert_kind_of Hash, row[:continuation]
-    assert_equal "gpt-6-astra", row.dig(:judge, :model)
+    assert_equal "gpt-6.2-astra", row.dig(:judge, :model)
     assert_includes 1..5, row.dig(:judge, :resumability)
     assert_operator CompactionEval::Report.total_cost(row), :>, 0
     assert_equal 0, row[:unpriced]

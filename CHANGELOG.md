@@ -5,6 +5,174 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- A compaction request that Anthropic ends with no block, as at the output
+  limit, is recorded with the usage of `usage.iterations`. Before, it was
+  recorded as zero tokens at a known cost of 0, so the entry, the error and a
+  cost budget missed the whole request.
+- A session that holds Anthropic's block runs on a Claude model that Anthropic
+  writes no compaction for, such as `claude-haiku-4-5`. That model is sent the
+  text of the block in the form of Mistri's own summary. Before, each request
+  ended with status 400. Any model on another `origin:` is sent that text as
+  well, where it was sent the block.
+- A request to Anthropic that holds a block anywhere is sent with the
+  compaction header. A block that a context transform moved from the first
+  place is then refused by name. That is one pass over the messages of a
+  request, about 0.1 ms for each 1,000 messages.
+- The note of loaded tools that follows a provider's block is not counted as
+  stored since the compaction, so no automatic compaction starts on it.
+- Before an automatic compaction the provider is asked for a count only when a
+  compaction can follow. Before, a session whose automatic compaction had
+  failed three times still made that request on each turn near the threshold.
+  A turn near the threshold now reads the session's store twice more before
+  that request.
+- OpenAI's refusal of an input longer than the window has the type
+  `ContextTooLongError` also when it comes as status 400.
+- `Session#context_level`, `Session#tail_tokens` and
+  `Session#grown_since_compaction?`, and `Compaction.level`,
+  `Compaction.tail_tokens`, `Compaction.count` and `Compaction#keep_within`,
+  are the readings the agent and the compactor work from. `Compactor::Text`
+  builds the text a summarizer reads. `Compaction.level` and
+  `Session#context_level` return a `Compaction::Level`, with `tokens`,
+  `estimated` and `reported`. `ContextTooLongError.from` gives a provider's
+  error that type, and `ErrorData.too_long?` asks whether an errored message
+  has it. A custom provider answers `summary_after_kept?` with true to have
+  Mistri's own summary placed after the turns it leaves.
+- A provider's own compaction that ends at the output limit is followed by
+  the summary from the text. Before, the conversation was asked again with
+  the same thinking and the same limit, and the compaction could fail a second
+  time: on claude-haiku-5-5 at 514,412 tokens both requests ended at the
+  limit after 135 seconds.
+- A compaction keeps no turn that the compaction before it kept. The part it
+  summarizes then ends where a request ended, so its request reads that part
+  from the provider's cache. Before, a cut inside the kept turns made the
+  request write that part to a cache that nothing reads. In sessions that
+  compact often this keeps fewer turns than `keep_recent:`.
+- `Session#compacted_at` gives the position of the newest compaction entry.
+- A compaction entry and a `compaction_failed` entry store the usage of the
+  compaction's own requests as `"usage"`, so the cost of a session can be
+  read from its log.
+- A turn that a provider refuses as longer than the model's context window
+  is recovered once: the agent compacts, with the reason `:overflow` in the
+  events and the entry, and sends the turn again. Before, the run ended with
+  the provider's error, and so did the next run. The errored message of such
+  a refusal has the new type `ContextTooLongError`, a kind of
+  `InvalidRequestError`, on Anthropic, OpenAI and Gemini.
+- A part to summarize that is itself longer than the window is read in parts.
+  The provider's own compaction and the conversation with the summary prompt
+  are refused there, so the text is asked, each next part updates the summary
+  so far, and a part that is still refused is halved.
+- `Compaction#ceiling(window, max_output:)` returns the most tokens a request
+  may hold in a window: the window less the reserve.
+- The text a summarizer reads when it cannot be given the conversation itself
+  now holds every tool result whole when the text fits the summarizer's
+  context window. Before, each result over 2,000 characters was shortened,
+  so a summary from that text never held what stood in the middle of a long
+  result. When the text does not fit, the longest results are shortened
+  first. A model with no known window keeps the cut at 2,000 characters.
+  The text is larger for a session with long results, 1.6 times at the
+  median in a set of real sessions.
+- On GPT, OpenAI compacts on a trigger, on its own origin. Mistri decides the
+  cut and ends the request with the trigger. The sealed item is stored as it
+  came on the compaction entry and sent back first, and the kept turns keep
+  their reasoning. Nobody can read
+  the item, so `event.content`, the entry's `"summary"` and the result's
+  `:summary` are nil for such a compaction, and `instructions:` do not apply.
+  Only OpenAI can read the item. A later summary that has to be asked with
+  Mistri's text first asks OpenAI for the item's text, in one small request
+  that holds the item alone, and the text updates it. When that request fails,
+  the compaction fails with a reason and the session stays as it was.
+- Under a cost budget, a reply with no priced usage ends the requests of one
+  compaction, as it already ended the attempts before a fallback.
+- On OpenAI the summary Mistri writes itself now stands after the turns it
+  leaves. GPT-6.2 removes the reasoning of a turn that follows a summary the
+  caller wrote. The entry of such a compaction holds `"after" => true`, and an
+  earlier entry replays as it did. The next summary request says where that
+  summary stands, so the kept turns before it are folded in.
+- On Claude, Anthropic writes a compaction's summary in its own compaction on
+  demand, on its own origin and on the models its page lists. Mistri still
+  decides the cut and gives its summary prompt as the instructions. The block
+  is stored as it came on the compaction entry, replay sends it back first,
+  and the kept turns keep their thinking. `Compaction.new(native: false)`
+  asks for Mistri's own summary, which is also written when the provider's
+  cannot be had. `event.status` on `:compaction` is `:native` or `:own`, and
+  `event.error_message` says why the provider's was not used.
+- `Content::Compaction` is a new content block: a provider's own summary, with
+  the provider's name, the block as it came and its text. A provider that
+  compacts answers `compacts?` with true and takes `compaction:` among the
+  options of `stream`. Another provider refuses a session that holds such a
+  block with `Mistri::ConfigurationError`.
+- A request to Anthropic sends the beta header `compact-2026-09-04` when it
+  asks for a compaction or carries a block.
+- `Compaction.new(threshold:)` sets the level where a compaction starts: an
+  Integer of tokens, or a Float for that share of the window. The rule near
+  the window stays under it as the net. A threshold in tokens works for a
+  model with no known window.
+- `agent.context_usage` returns `threshold`, the level in tokens where a
+  compaction starts, and `remaining`, the tokens left until it.
+- `agent.compact(instructions:)` gives one compaction's summary a focus, and
+  `Compactor.call` takes the same keyword.
+- The compaction events say what started a compaction in `reason`, `:manual`
+  or `:automatic`, the level before and after in `tokens_before` and
+  `tokens_after`, which are new members of `Event`, and the seconds it took
+  in `duration`. The compaction entry stores `"trigger"` and `"duration"`.
+- A compaction keeps at most half of what the threshold leaves above the
+  fixed part of a request, so the turns after it have room. Near the window
+  that half is far above `keep_recent:`, and nothing changes.
+- An automatic compaction does not start when nothing has been stored since
+  the last one.
+- A worker that runs inline and has no `compaction:` of its own takes its
+  parent's `threshold:`. A worker in the background runs with what the host's
+  runtime factory returns.
+  `ToolContext#compaction` is the agent's setting, and `ToolExecutor.call`
+  takes `compaction:` to pass one.
+- An agent's compaction asks for its summary with the conversation itself:
+  the system prompt, the tools and the messages up to the cut as the turns
+  sent them, then the summary prompt, as a system message where the provider
+  takes one in a conversation. The request reads the
+  session's prompt cache, and the summarizer reads every tool result whole.
+  On one conversation the request read 91 to 97 percent of its prompt from
+  the cache on Claude, GPT and Gemini and cost 60 to 68 percent less. It runs
+  with the host's thinking and reasoning settings, where the summary request
+  ran with the API's default. A reply that calls a tool is asked for again
+  with the text. A `fallback:`, and `Compactor.call` outside an agent, still
+  send the part before the cut as one text.
+  `Compactor.call` takes `request:` for this.
+- The summary request of a compaction writes no cache. On Anthropic it carries
+  no breakpoint, and on OpenAI from GPT-5.6 on it is sent with
+  `prompt_cache_options` in the explicit mode. Before, its whole text was
+  billed as a cache write that no later request could read: 20,553 tokens on
+  Claude and 15,396 on GPT for one session of 21 turns. A provider is asked
+  for this with `cache: false` among the options of `stream`.
+- The context level is the provider's own count wherever one can be had.
+  `agent.context_usage` has one more key, `estimated`: how many of its tokens
+  Mistri estimated, which is zero after each answer.
+  `agent.context_usage(count: true)` asks the provider to count the next
+  request.
+- A compaction stores the provider's count of the context it leaves, as
+  `tokens_after` on its entry, and the level reads it until a turn reports.
+  Before, the level after a compaction was an estimate that left out the
+  system prompt and the tools, and read as 36 to 74 percent of the provider's
+  count. A call that waits for an approval is counted with an empty result,
+  because Anthropic and OpenAI refuse to count a history that leaves a call
+  unanswered.
+- `keep_recent:` is measured from the prompts the turns reported. Before, a
+  compaction asked to keep 20,000 tokens kept 22,750 on Claude, 39,462 on GPT
+  and 52,960 on Gemini.
+- Before an automatic compaction, when the reported part of the level is under
+  the threshold and twice the estimated part would reach it, Mistri asks the
+  provider to count the request, and the count decides.
+  `Compaction#threshold` returns the threshold.
+- What no turn has reported is estimated by a rule measured on each provider's
+  own counts. Letters and spaces, digits, and all other characters each hold
+  their own number of characters a token on Anthropic, OpenAI and Gemini.
+  Before, every character was a quarter of a token, and half of one in a tool
+  result after a Claude turn, and a session that no provider had answered read
+  as 41 to 68 percent of the provider's count. `Compaction::IMAGE_CHARS` and
+  `Compaction::RESULT_CHARS_PER_TOKEN` are gone.
+- `provider.count_tokens(messages:, system:, tools:)` returns the provider's
+  own count of the input tokens of the request that `stream` would send for
+  the same arguments, on Anthropic, OpenAI and Gemini. Another `origin:`
+  returns nil. A custom provider may answer the same call.
 - A Gemini turn that calls a tool no longer ends with an empty text block.
   The API closes such a turn with a text part of no text. Mistri stored it,
   and sent `:text_start` and `:text_end` for it.

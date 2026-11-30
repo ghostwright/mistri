@@ -79,21 +79,21 @@ module Mistri
     # stay open; resume owns those.
     def replay = replay_from(window)
 
-    # Context accounting ignores provider usage reported before the latest
-    # compaction: those prompt counts describe the larger, pre-summary replay.
-    # Until a post-compaction assistant turn reports fresh usage, the compacted
-    # replay is estimated directly.
-    def context_tokens
+    def context_tokens = context_level.tokens
+
+    # The tokens in the context, and how many of them are estimated. provider
+    # names whose rule estimates: the one the next request goes to.
+    def context_level(provider: nil)
       held = window
       replay = replay_from(held)
-      compacted_at = held.entries.rindex { |entry| entry["type"] == "compaction" }
-      usage_from = if compacted_at
-                     position = held.position(compacted_at)
-                     replay.index { |(_, index)| index && index > position } || replay.length
-                   else
-                     0
-                   end
-      Compaction.context_tokens(replay.map(&:first), usage_from:)
+      Compaction.level(replay.map(&:first), provider:, **measured(held, replay))
+    end
+
+    # For each message of replay, the tokens it and all after it hold.
+    def tail_tokens(provider: nil)
+      held = window
+      replay = replay_from(held)
+      Compaction.tail_tokens(replay.map(&:first), provider:, **measured(held, replay))
     end
 
     def last_compaction
@@ -105,12 +105,45 @@ module Mistri
     # entry carries what the loop needs from before it, so a later read can
     # start there. The start may only move forward, to a turn boundary that
     # keeps every open approval and every steer or report not folded in yet.
-    def checkpoint(summary:, kept_from:, model: nil, tokens_before: nil)
+    # A block is given the messages replay will hold and returns the
+    # provider's count of them, which the entry keeps as tokens_after. The
+    # entry also keeps the model that wrote the summary, the level before,
+    # what started the compaction, the seconds it took and the usage of its
+    # requests, when given. A
+    # summary that a provider wrote in its own compaction comes with the
+    # provider's block: the entry keeps it as it came, replay sends it back
+    # first, and summary is its text where it can be read. after: true puts a
+    # summary the gem wrote behind the turns it leaves.
+    def checkpoint(summary:, kept_from:, **details)
       held = window
       validate_cut!(held, kept_from)
-      append("compaction", { "summary" => summary, "model" => model, "kept_from" => kept_from,
-                             "tokens_before" => tokens_before,
-                             "carried" => carried_before(held, kept_from) }.compact)
+      carried = carried_before(held, kept_from)
+      entry = { "summary" => summary, "kept_from" => kept_from, "carried" => carried,
+                "trigger" => details[:trigger]&.to_s, "provider" => details[:provider]&.to_s }
+              .merge(details.slice(:model, :tokens_before, :duration, :block, :fallback_reason,
+                                   :after, :usage).transform_keys(&:to_s))
+      entry["tokens_after"] = yield(compacted(held, entry)) if block_given?
+      append("compaction", entry.compact)
+      note_loaded(carried.fetch("loaded", [])) if details[:block]
+    end
+
+    # The position of the newest compaction entry, as replay numbers
+    # positions. Nil when the session was never compacted.
+    def compacted_at
+      held = window
+      index = held.entries.rindex { |entry| entry["type"] == "compaction" }
+      index && held.position(index)
+    end
+
+    # False when nothing has been stored since the newest compaction, so
+    # another one would have nothing new to work on. The note of loaded tools
+    # that a checkpoint appends after a provider's block is not counted.
+    def grown_since_compaction?
+      log = window.entries
+      compacted_at = log.rindex { |entry| entry["type"] == "compaction" }
+      return true unless compacted_at
+
+      log.drop(compacted_at + 1).any? { |entry| entry.dig("message", "reminder") != "loaded_tools" }
     end
 
     # The earliest position replay must keep: the turn of an open approval,
@@ -243,6 +276,25 @@ module Mistri
     # The entries from the newest checkpoint on, brought up to date. They
     # are frozen and shared, so a public reader returns copies its caller owns.
     def window = @log.window
+
+    # Context accounting ignores provider usage reported before the latest
+    # compaction: those prompt counts describe the larger, pre-summary replay.
+    # Until a turn after it reports fresh usage, the count the compaction
+    # stored stands in, and without one the replay is estimated.
+    def measured(held, replay)
+      compacted_at = held.entries.rindex { |entry| entry["type"] == "compaction" }
+      return { usage_from: 0 } unless compacted_at
+
+      position = held.position(compacted_at)
+      counted = held.entries[compacted_at]["tokens_after"]
+      { usage_from: replay.index { |(_, index)| index && index > position } || replay.length,
+        counted: (counted if counted.is_a?(Integer) && counted.positive?) }
+    end
+
+    def compacted(held, entry)
+      log = held.entries + [entry.compact.merge("type" => "compaction")]
+      replay_from(Log::Window.new(entries: log, offset: held.offset)).map(&:first)
+    end
 
     # What the checkpoint the window starts at carries from before it.
     def carried(held)
@@ -784,19 +836,33 @@ module Mistri
       compacted_at = log.rindex { |entry| entry["type"] == "compaction" }
       compaction = log[compacted_at] if compacted_at
       from = compaction ? compaction["kept_from"] - held.offset : 0
+      stale = stale_before(compaction, compacted_at)
       pairs = log.each_with_index.filter_map do |entry, index|
         next unless index >= from && entry["type"] == "message"
 
-        message = replay_message(entry, before_compaction: compacted_at && index < compacted_at)
+        message = replay_message(entry, before_compaction: stale && index < stale)
         [message, index] if message
       end
       pairs = heal(pairs, replay_call_states(log, from:, held:))
       pairs = pairs.map { |message, index| [message, index && held.position(index)] }
-      compaction ? [[summary_message(compaction), nil], *pairs] : pairs
+      compaction ? with_summary(pairs, compaction, held.position(compacted_at)) : pairs
     end
 
-    # A new summary invalidates prefix-bound thinking in the kept tail. Only
-    # replay drops it: the transcript and thoughts from the new prefix survive.
+    # A summary the gem wrote invalidates prefix-bound thinking in the kept
+    # tail. One the provider wrote in its own compaction keeps it valid.
+    def stale_before(compaction, compacted_at)
+      compacted_at unless compaction.nil? || compaction["block"]
+    end
+
+    # The summary stands first. One marked after stands behind the kept
+    # turns, before the first message stored after the compaction.
+    def with_summary(pairs, compaction, position)
+      first_after = pairs.index { |(_, index)| index && index > position } || pairs.length
+      pairs.insert(compaction["after"] ? first_after : 0, [summary_message(compaction), nil])
+    end
+
+    # Only replay drops stale thinking: the transcript and thoughts from the
+    # new prefix survive.
     def replay_message(entry, before_compaction:)
       message = Message.from_h(Log.owned(entry["message"]))
       return message unless before_compaction && message.assistant? &&
@@ -900,16 +966,35 @@ module Mistri
     end
 
     # The summary, and after it the tools the summarized part had loaded. It
-    # is built from the compaction entry alone, so it never changes.
+    # is built from the compaction entry alone, so it never changes. A
+    # provider's own block stands alone and first, as that provider asks.
     def summary_message(compaction)
-      text = "#{Compaction::SUMMARY_PREFACE}\n\n#{compaction["summary"]}"
-      loaded = compaction.dig("carried", "loaded").to_a
-      return Message.user(text) if loaded.empty?
+      return provider_summary(compaction) if compaction["block"]
 
-      Message.user("#{text}\n\nThese tools were loaded before this summary: " \
-                   "#{loaded.join(", ")}. Their definitions are no longer in your context. " \
-                   "Before you call one, load it again with #{ToolSearch::NAME}: use select: " \
-                   "followed by the names as the query. Load only the ones you need.")
+      preface = compaction["after"] ? Compaction::SUMMARY_PREFACE_AFTER : Compaction::SUMMARY_PREFACE
+      text = "#{preface}\n\n#{compaction["summary"]}"
+      loaded = compaction.dig("carried", "loaded").to_a
+      loaded.empty? ? Message.user(text) : Message.user("#{text}\n\n#{loaded_note(loaded)}")
+    end
+
+    def provider_summary(compaction)
+      provider = compaction.fetch("provider").to_sym
+      block = Content::Compaction.new(provider:, data: Log.owned(compaction["block"]),
+                                      text: compaction["summary"])
+      Message.assistant(content: [block], provider:, model: compaction["model"])
+    end
+
+    def loaded_note(loaded)
+      "These tools were loaded before this summary: #{loaded.join(", ")}. Their definitions " \
+        "are no longer in your context. Before you call one, load it again with " \
+        "#{ToolSearch::NAME}: use select: followed by the names as the query. Load only the " \
+        "ones you need."
+    end
+
+    # Nothing may stand between a provider's block and the turns kept after
+    # it, so the note follows them as a reminder.
+    def note_loaded(loaded)
+      append_message(Message.reminder("loaded_tools", loaded_note(loaded))) if loaded.any?
     end
 
     # Each link entry opens its child's log in place, depth first, the way

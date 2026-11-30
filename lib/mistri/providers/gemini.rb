@@ -29,7 +29,8 @@ module Mistri
         @thinking = thinking
         @max_tokens = max_tokens
         @service_tier = service_tier
-        @catalog_pricing = catalog_pricing.nil? ? official_origin?(origin) : catalog_pricing
+        @official = official_origin?(origin)
+        @catalog_pricing = catalog_pricing.nil? ? @official : catalog_pricing
         @transport = Transport.new(origin: origin, **transport_options)
       end
 
@@ -76,16 +77,40 @@ module Mistri
       rescue EventDelivery::Failure => e
         raise EventDelivery.unwrap(e, delivery)
       rescue Error => e
-        assembler.fail_stream(e, &emit)
+        assembler.fail_stream(too_long(e), &emit)
+      end
+
+      # The API's own count of the input tokens of the request that stream
+      # would send for the same arguments. It counts a thought signature
+      # lower than a request does, by about 8 tokens for each tool call. Nil
+      # on another origin, which may not have the endpoint.
+      def count_tokens(messages:, system: nil, tools: [], **overrides)
+        return nil unless @official
+
+        model = overrides.fetch(:model, @model)
+        request = build_body(messages, system, tools, overrides)
+                  .slice(:contents, :systemInstruction, :tools).merge(model: "models/#{model}")
+        @transport.post("/v1beta/models/#{model}:countTokens",
+                        body: { generateContentRequest: request }, headers:).fetch("totalTokens")
       end
 
       def close = @transport.close
 
       private
 
+      # The API refuses an input longer than the window with status 400 and
+      # a message that the input token count exceeds the maximum number of
+      # tokens allowed.
+      def too_long(error)
+        ContextTooLongError.from(error) do |status, body|
+          status == 400 && body.include?("exceeds the maximum number of tokens")
+        end
+      end
+
       def official_origin?(origin) = origin.to_s.delete_suffix("/") == DEFAULT_ORIGIN
 
       def build_body(messages, system, tools, overrides)
+        Content.refuse_foreign_compaction!(messages, :gemini)
         body = { contents: Serializer.contents(messages) }
         instruction = Serializer.system_instruction(system, messages)
         body[:systemInstruction] = instruction if instruction

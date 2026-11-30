@@ -6,24 +6,31 @@ providers, so every run costs money.
 
 ## What it measures
 
-Each scenario is a synthetic but realistic session at Shopify: a payouts
-ledger export in Finance, an incident in the address validation service, and
-a sales assistant researching a merchant before a gift send. Shopify,
-Allbirds, and BigCommerce appear only as names that make the sessions read
-like real work; every person, ticket, repository, incident, address, number,
-and email is invented, domains end in `.example`, and nothing describes real
-events.
+Each scenario is a synthetic but realistic session: a payouts ledger export in
+Finance at Shopify, an incident in its address validation service, and the
+coordinator of a university imaging lab preparing a purchase order for an
+instrument part. Shopify appears only as a name that makes two of the sessions
+read like real work; every person, supplier, ticket, repository, incident,
+address, number, and email is invented, domains end in `.example`, and
+nothing describes real events.
 
 Seeded facts are placed along the history, carried the way real facts arrive:
 said by the user, stated by the assistant, inside a tool result, or buried in
-the middle of a long tool result that the compactor truncates. Some facts
+the middle of a long tool result. Some facts
 change later, so the latest value must win. Filler turns pad the session to
 the target size with rotating shapes (log tails, row counts, metric queries,
 spec runs) and a tool call that fails every seventh turn, as real ones do.
 The last two turns stay outside the cut, so every fact is summarized, never
 kept.
 
-After the real `Mistri::Compactor` runs, the same model answers one probe per
+The session is then compacted the way `--summary` names. `provider`, the
+default, is what an agent does: the provider writes the summary where it has a
+compaction of its own, and the gem writes it elsewhere. `own` is an agent with
+`native: false`: the gem asks for its own summary with the conversation
+itself. `text` runs `Mistri::Compactor` outside an agent, which asks with a
+text of the conversation.
+
+After that the same model answers one probe per
 fact from the compacted context alone, then performs the scenario's
 continuation, one tool call whose arguments are the latest agreed values.
 Grading is deterministic: a probe passes when the normalized reply contains
@@ -43,10 +50,11 @@ segment, so retention across checkpoints shows up by segment.
 Deterministic probes grade what we asked about. A judge grades what we did
 not: after each compaction a strong model reads the exact transcript the
 summarizer saw and the final summary, lists every claim the transcript does
-not support, and rates resumability from one to five. The judge is GPT-6
-Astra by default, and GPT-5.6 Sol when Astra itself is the summarizer under
+not support, and rates resumability from one to five. The judge is GPT-6.2
+Astra by default, and GPT-6.2 Sol when Astra itself is the summarizer under
 test, so no model grades its own family; `--judge MODEL` overrides,
-`--no-judge` skips it. Its answer is a schema, parsed rather than pattern
+`--no-judge` skips it. A compaction that nobody can read, as OpenAI's own,
+has no judge and no literal recall. Its answer is a schema, parsed rather than pattern
 matched. The count of unsupported claims and the resumability score appear in every
 report and comparison as information; they do not decide the bar until they
 have been calibrated against hand-checked flags. In the first live cells the
@@ -65,6 +73,7 @@ summary. The default is the summarizer itself, which is what production does.
 bundle exec ruby script/compaction_eval.rb list
 bundle exec ruby script/compaction_eval.rb run
 bundle exec ruby script/compaction_eval.rb run --models all --sizes S,M,L --repeat 2 --folds --baselines
+bundle exec ruby script/compaction_eval.rb run --summary own
 bundle exec ruby script/compaction_eval.rb report tmp/compaction-eval/<file>.jsonl
 bundle exec ruby script/compaction_eval.rb compare eval/baselines/current.jsonl <candidate>.jsonl
 bundle exec ruby script/compaction_eval.rb regrade <file>.jsonl <regraded>.jsonl
@@ -92,10 +101,10 @@ baselines at S.
 
 ## Tiers
 
-The default run is the CI tier: Sonnet 5, GPT-5.6 Sol, and Gemini 2.5 Flash,
-all scenarios, size S, one repetition, the judge on, about five dollars. Size
-L runs near 150k input tokens per compaction; `--models all` is the whole
-catalog. The `full` baseline sends the whole history with every probe, so at
+The default run is the CI tier: Sonnet 5.5, GPT-6.2 Sol, and Gemini 4
+Hydrogen, all scenarios, size S, one repetition, the judge on, about five
+dollars. Size L runs near 150k input tokens per compaction and size XL near
+600k; `--models all` is the whole catalog. The `full` baseline sends the whole history with every probe, so at
 size M it costs several dollars per cell on the larger models; run baselines
 at S. Keys come from the environment; `.env.development.local` wins over the
 shell, as in the tests.
@@ -137,8 +146,8 @@ bundle exec ruby script/compaction_eval.rb compare eval/baselines/current.jsonl 
 
 `compare` first refuses anything not comparable: different grader versions,
 an empty side, or rows from before the exactly-once continuation rule. Then
-it matches cells, a cell being model, scenario, size, mode, reader, and fold
-count, leaves out scenarios whose digest changed, names every baseline cell
+it matches cells, a cell being model, scenario, size, mode, the way the
+summary was made, reader, and fold count, leaves out scenarios whose digest changed, names every baseline cell
 the candidate did not run and every candidate cell without a baseline, and
 aggregates per model over the matched cells only. Each cell is summarized
 first, repetitions averaged within it, and cells combine with the same

@@ -219,7 +219,10 @@ module Mistri
           return if @error
 
           item = record["item"]
-          kind = KINDS[item&.fetch("type", nil)]
+          type = item&.fetch("type", nil)
+          return keep_compaction(item) if type == "compaction"
+
+          kind = KINDS[type]
           return unless kind || @current
 
           problem = completed_item_problem(record, item, kind)
@@ -227,6 +230,12 @@ module Mistri
           return if finish_refusal?(item, kind, &)
 
           commit_item(item, kind, &)
+        end
+
+        # A compaction arrives whole and sealed, and is kept as it came: the
+        # API takes it back only unchanged.
+        def keep_compaction(item)
+          @blocks << Content::Compaction.new(provider: :openai, data: item)
         end
 
         def completed_item_problem(record, item, kind)
@@ -369,10 +378,13 @@ module Mistri
           classify_error(code, message, unknown: InvalidRequestError)
         end
 
+        # A streamed request longer than the window is answered with status
+        # 200 and then fails with the code context_length_exceeded.
         def classify_error(code, message, unknown:)
           klass = if code.include?("rate_limit") then RateLimitError
                   elsif code.include?("server") then ServerError
                   elsif code.include?("timeout") then ProviderError
+                  elsif code == "context_length_exceeded" then ContextTooLongError
                   elsif code.empty? then unknown
                   else InvalidRequestError
                   end

@@ -137,7 +137,7 @@ class TestAgentCompaction < Minitest::Test
     Mistri::Providers::Gemini::Serializer.contents(replayed)
   end
 
-  def test_only_the_summary_wire_truncates_large_tool_results
+  def test_with_no_window_known_only_the_summary_text_cuts_a_large_tool_result
     session = Mistri::Session.new(store: Mistri::Stores::Memory.new)
     call = Mistri::ToolCall.new(id: "c1", name: "inspect", arguments: {})
     output = "START:#{"x" * 3_000}MIDDLE_SENTINEL#{"y" * 3_000}:END"
@@ -153,8 +153,8 @@ class TestAgentCompaction < Minitest::Test
     Mistri::Compactor.call(session:, provider:,
                            settings: Mistri::Compaction.new(keep_recent: 10))
 
-    summarized = Mistri::Compactor.send(:text_of, tool_result)
     prompt = provider.requests.first[:messages].first.text
+    summarized = prompt[/START:.*:END/m]
 
     stored = session.entries.find do |entry|
       entry["type"] == "message" && entry.dig("message", "tool_name") == "inspect"
@@ -180,7 +180,8 @@ class TestAgentCompaction < Minitest::Test
   end
 
   def test_an_ordinary_turn_reads_history_once_for_the_compaction_check
-    loads = [false, Mistri::Compaction.new].map do |compaction|
+    settings = [false, Mistri::Compaction.new, Mistri::Compaction.new(window: 1_000_000)]
+    off, no_window, window = settings.map do |compaction|
       store = CountingStore.new
       session = Mistri::Session.new(store:)
       session.append_message(Mistri::Message.user("small context"))
@@ -192,7 +193,8 @@ class TestAgentCompaction < Minitest::Test
       store.loads
     end
 
-    assert_equal loads.first + 1, loads.last
+    assert_equal off, no_window, "a model with no known window has no threshold to read for"
+    assert_equal off + 1, window
   end
 
   def test_a_failed_summary_does_not_move_the_replay_boundary
@@ -307,7 +309,7 @@ class TestAgentCompaction < Minitest::Test
 
   def assert_summary_handoff(provider, secret)
     first_summary, second_summary = provider.requests.values_at(1, 3).map do |request|
-      request[:messages].first.text
+      JSON.generate(request[:messages].map(&:to_h))
     end
     final_request = provider.requests.last[:messages]
     remembered = final_request.select { |message| JSON.generate(message.to_h).include?(secret) }

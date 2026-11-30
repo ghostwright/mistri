@@ -23,7 +23,7 @@ module CompactionEval
   # The command: runs a matrix, renders or compares results, and rewrites
   # stored rows through the current grader or into a committable baseline.
   class CLI
-    DEFAULT_MODELS = %w[claude-sonnet-5 gpt-5.6-sol gemini-2.5-flash].freeze
+    DEFAULT_MODELS = %w[claude-sonnet-5-5 gpt-6.2-sol gemini-4-hydrogen].freeze
     ENV_FILE = File.join(ROOT, ".env.development.local")
     USAGE = "usage: compaction_eval.rb run [options] | report FILE | compare BASE CANDIDATE | " \
             "regrade FILE OUT | distill FILE OUT | list"
@@ -57,7 +57,8 @@ module CompactionEval
 
     def run(argv)
       options = { models: DEFAULT_MODELS, scenarios: Scenario.names, sizes: %w[S], repeat: 1,
-                  seed: 1, folds: false, baselines: false, reader: nil, judge: :auto }
+                  seed: 1, folds: false, baselines: false, reader: nil, judge: :auto,
+                  summary: "provider" }
       files = { out: nil, prompts: nil }
       parser(options, files).parse!(argv)
       load_env
@@ -94,8 +95,12 @@ module CompactionEval
       opts.on("--scenarios LIST", "comma-separated scenario names") do |list|
         options[:scenarios] = list.split(",")
       end
-      opts.on("--sizes LIST", "comma-separated sizes among S, M, L") do |list|
+      opts.on("--sizes LIST", "comma-separated sizes among S, M, L, XL") do |list|
         options[:sizes] = list.split(",")
+      end
+      opts.on("--summary KIND", Summaries::KINDS,
+              "how a summary is made: provider (the default), own or text") do |kind|
+        options[:summary] = kind
       end
       opts.on("--repeat N", Integer, "runs per cell, each with its own seed") do |n|
         options[:repeat] = n

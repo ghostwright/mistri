@@ -220,6 +220,9 @@ module Mistri
                              claude-opus-4-6 claude-sonnet-5 claude-sonnet-4-6
                              claude-haiku-4-5].freeze
     TOOL_LOADING_FROM = [5, 4].freeze
+    CACHE_OPTIONS_FROM = [5, 6].freeze
+    COMPACTION_FROM = { "opus" => [4, 6], "sonnet" => [4, 6], "haiku" => [5, 5],
+                        "fable" => [5], "mythos" => [5] }.freeze
     SYSTEM_MESSAGES_FROM = { "opus" => [4, 8], "sonnet" => [5, 5], "haiku" => [5, 5],
                              "fable" => [5], "mythos" => [5] }.freeze
 
@@ -264,6 +267,15 @@ module Mistri
       (version.split(".").map(&:to_i) <=> TOOL_LOADING_FROM) >= 0
     end
 
+    # OpenAI bills a cache write from gpt-5.6 on, and takes
+    # prompt_cache_options to say where one ends. An earlier model writes for
+    # nothing and refuses the option. The version is read from the id, as for
+    # tool_loading?.
+    def self.cache_options?(id)
+      version = id.to_s[/\Agpt-(\d+(?:\.\d+)?)/, 1]
+      !version.nil? && (version.split(".").map(&:to_i) <=> CACHE_OPTIONS_FROM) >= 0
+    end
+
     # Anthropic takes a system message in the middle of a conversation from
     # these versions of each family on. Sonnet 5 is left out because its
     # reference names it as a model that does not. The version is read from
@@ -272,6 +284,15 @@ module Mistri
     def self.system_messages?(id)
       family, version = id.to_s.match(/\Aclaude-([a-z]+)-(\d+(?:-\d{1,2})?)(?:-\d{8})?\z/)&.captures
       from = SYSTEM_MESSAGES_FROM[family]
+      !from.nil? && (version.split("-").map(&:to_i) <=> from) >= 0
+    end
+
+    # Anthropic writes a compaction's summary on demand from these versions
+    # of each family on. The version is read from the id, as for
+    # system_messages?.
+    def self.compaction?(id)
+      family, version = id.to_s.match(/\Aclaude-([a-z]+)-(\d+(?:-\d{1,2})?)(?:-\d{8})?\z/)&.captures
+      from = COMPACTION_FROM[family]
       !from.nil? && (version.split("-").map(&:to_i) <=> from) >= 0
     end
 

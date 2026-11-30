@@ -13,6 +13,102 @@ test.
 
 Most hosts need no code change. Read the points that apply to you.
 
+### On Claude, Anthropic writes the summary of a compaction
+
+On Anthropic's own origin, for a model its page lists, a compaction now asks
+the API for the summary. Mistri sends its own cut and its own summary prompt.
+
+- Most hosts do nothing. The kept turns keep their thinking, and the request
+  reads the session's prompt cache.
+- The request sends the beta header `compact-2026-09-04`, and so does every
+  later request of that session. A gateway that filters beta headers has to
+  let it through, or the host sets `Compaction.new(native: false)`.
+- A host that shows the summary reads it as before, from `event.content` or
+  the entry's `"summary"`. It cannot be edited: the API refuses a changed
+  block. The entry also holds `"block"` and `"provider"`.
+- The first message of a compacted conversation is then an assistant message
+  with one `Content::Compaction` block, where it was a user message with the
+  summary. A host that reads `session.messages.first.text` reads nil there.
+- A session whose latest compaction Anthropic wrote does not run on another
+  provider. Such a run ends with an error that says so.
+- For the summary Mistri writes itself, set `Compaction.new(native: false)`.
+
+### A request that is too long has its own error type, and is recovered once
+
+A provider's refusal of an input longer than the model's context window was an
+errored message of the type `ProviderError` on Anthropic and Gemini and
+`InvalidRequestError` on OpenAI. It is now `ContextTooLongError` on all
+three.
+
+- A host that reads `message.error["type"]` to recognise this refusal reads
+  the new type. `Mistri::ErrorData.too_long?(message.error)` asks the same.
+- An agent with compaction no longer ends the run on this refusal. It compacts
+  once and sends the turn again. A host that counted on the error to start
+  its own recovery sets `compaction: false` or removes that recovery.
+- `event.reason` of `:compacting`, `:compaction` and `:compaction_failed`,
+  and the entry's `"trigger"`, can now be `:overflow`.
+
+### On GPT, OpenAI writes the compaction, and nobody can read it
+
+On OpenAI's own origin a compaction now ends its request with a trigger, and
+the API returns one sealed item in place of a summary.
+
+- A host that shows the summary has nothing to show for these compactions:
+  `event.content`, the entry's `"summary"` and `result[:summary]` are nil.
+  `event.status` is `:native`. For a summary a person can read, set
+  `Compaction.new(native: false)`.
+- `Compaction.new(instructions:)` and `agent.compact(instructions:)` do not
+  reach OpenAI's own compaction. They apply to the summary Mistri writes.
+- A session whose latest compaction OpenAI wrote does not run on another
+  provider. Only OpenAI can read that item. A later summary that has to be
+  asked with Mistri's text, as over the window or from a fallback summarizer,
+  first asks OpenAI for the item's text in one small request.
+- With `native: false`, a new compaction on OpenAI puts Mistri's summary
+  after the kept turns. A host that reads `session.messages.first` as the
+  summary reads the first kept turn there. Sessions compacted before this
+  release replay as they did.
+
+### An agent's summary request repeats the conversation
+
+The request that writes a compaction's summary now holds the agent's system
+prompt, its tools and the messages up to the cut, and ends with the summary
+prompt, as a system message where the provider takes one. Before, it held one
+text and the compactor's own system prompt.
+
+- Most hosts do nothing. The request reads the session's prompt cache and
+  costs less.
+- The request runs with the thinking or reasoning setting of the agent's
+  provider. A host that set a large thinking budget pays for thinking in the
+  summary too. `Compaction.new(max_tokens:)` still bounds its output.
+- A custom provider, a gateway or a test that looked for the text
+  `<conversation>` in the summary request finds the conversation's own
+  messages, and the summary prompt in the last one.
+- A reply that calls a tool is not a summary. The same provider is then asked
+  once more, with the text. After any other failure a configured `fallback:`
+  is asked with the text, as before.
+
+### A compaction keeps what `keep_recent:` says, and the level reads higher
+
+The context level and the turns a compaction keeps are now measured from the
+provider's own counts.
+
+- A compaction with the default `keep_recent:` of 20,000 keeps about 20,000
+  tokens. Before, it kept up to 52,960. A host that wants the larger tail
+  raises `keep_recent:`.
+- The level of a session that no provider has answered, and of a session right
+  after a compaction, reads higher than before, because it is closer to the
+  provider's count. A host that compares `context_usage[:tokens]` with a
+  number of its own checks that number.
+- `agent.context_usage` returns three more keys, `estimated`, `threshold` and
+  `remaining`. A host that matches the whole hash adds them.
+- `Event` has two more members, `tokens_before` and `tokens_after`, and
+  `ToolContext` has one more, `compaction`. A host that builds either with
+  positional values, or matches one with a pattern of every member, adds
+  them. Keywords are unaffected.
+- Near the threshold a turn can begin with one request to the provider's count
+  endpoint. It is free. It takes about 0.1 to 0.5 seconds on Anthropic and
+  Google, and about 13 ms for each 1,000 tokens on OpenAI.
+
 ### The cost of some models changed with the vendors' prices
 
 - `gpt-5.6-terra` and `gpt-5.6-luna` cost less, as OpenAI now bills them.

@@ -6,7 +6,7 @@ module CompactionEval
   # stay outside the cut so every fact is summarized, not kept. Deterministic
   # for a seed, so two runs compare the same history.
   class Builder
-    TURNS = { "S" => 11, "M" => 55, "L" => 165 }.freeze
+    TURNS = { "S" => 11, "M" => 55, "L" => 165, "XL" => 660 }.freeze
     FOLD_TURNS = 12
     TAIL_TURNS = 2
     # About 725 tokens per turn, so the kept tail is two turns and change.
