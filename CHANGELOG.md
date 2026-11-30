@@ -1,792 +1,325 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and Mistri follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
+from 0.x: a minor release can change a contract, and `UPGRADING.md` says what
+a host must do.
 
 ## [Unreleased]
 
-- A compaction request that Anthropic ends with no block, as at the output
-  limit, is recorded with the usage of `usage.iterations`. Before, it was
-  recorded as zero tokens at a known cost of 0, so the entry, the error and a
-  cost budget missed the whole request.
-- A session that holds Anthropic's block runs on a Claude model that Anthropic
-  writes no compaction for, such as `claude-haiku-4-5`. That model is sent the
-  text of the block in the form of Mistri's own summary. Before, each request
-  ended with status 400. Any model on another `origin:` is sent that text as
-  well, where it was sent the block.
-- A request to Anthropic that holds a block anywhere is sent with the
-  compaction header. A block that a context transform moved from the first
-  place is then refused by name. That is one pass over the messages of a
-  request, about 0.1 ms for each 1,000 messages.
-- The note of loaded tools that follows a provider's block is not counted as
-  stored since the compaction, so no automatic compaction starts on it.
-- Before an automatic compaction the provider is asked for a count only when a
-  compaction can follow. Before, a session whose automatic compaction had
-  failed three times still made that request on each turn near the threshold.
-  A turn near the threshold now reads the session's store twice more before
-  that request.
-- OpenAI's refusal of an input longer than the window has the type
-  `ContextTooLongError` also when it comes as status 400.
-- `Session#context_level`, `Session#tail_tokens` and
-  `Session#grown_since_compaction?`, and `Compaction.level`,
-  `Compaction.tail_tokens`, `Compaction.count` and `Compaction#keep_within`,
-  are the readings the agent and the compactor work from. `Compactor::Text`
-  builds the text a summarizer reads. `Compaction.level` and
-  `Session#context_level` return a `Compaction::Level`, with `tokens`,
-  `estimated` and `reported`. `ContextTooLongError.from` gives a provider's
-  error that type, and `ErrorData.too_long?` asks whether an errored message
-  has it. A custom provider answers `summary_after_kept?` with true to have
-  Mistri's own summary placed after the turns it leaves.
-- A provider's own compaction that ends at the output limit is followed by
-  the summary from the text. Before, the conversation was asked again with
-  the same thinking and the same limit, and the compaction could fail a second
-  time: on claude-haiku-5-5 at 514,412 tokens both requests ended at the
-  limit after 135 seconds.
-- A compaction keeps no turn that the compaction before it kept. The part it
-  summarizes then ends where a request ended, so its request reads that part
-  from the provider's cache. Before, a cut inside the kept turns made the
-  request write that part to a cache that nothing reads. In sessions that
-  compact often this keeps fewer turns than `keep_recent:`.
-- `Session#compacted_at` gives the position of the newest compaction entry.
-- A compaction entry and a `compaction_failed` entry store the usage of the
-  compaction's own requests as `"usage"`, so the cost of a session can be
-  read from its log.
-- A turn that a provider refuses as longer than the model's context window
-  is recovered once: the agent compacts, with the reason `:overflow` in the
-  events and the entry, and sends the turn again. Before, the run ended with
-  the provider's error, and so did the next run. The errored message of such
-  a refusal has the new type `ContextTooLongError`, a kind of
-  `InvalidRequestError`, on Anthropic, OpenAI and Gemini.
-- A part to summarize that is itself longer than the window is read in parts.
-  The provider's own compaction and the conversation with the summary prompt
-  are refused there, so the text is asked, each next part updates the summary
-  so far, and a part that is still refused is halved.
-- `Compaction#ceiling(window, max_output:)` returns the most tokens a request
-  may hold in a window: the window less the reserve.
-- The text a summarizer reads when it cannot be given the conversation itself
-  now holds every tool result whole when the text fits the summarizer's
-  context window. Before, each result over 2,000 characters was shortened,
-  so a summary from that text never held what stood in the middle of a long
-  result. When the text does not fit, the longest results are shortened
-  first. A model with no known window keeps the cut at 2,000 characters.
-  The text is larger for a session with long results, 1.6 times at the
-  median in a set of real sessions.
-- On GPT, OpenAI compacts on a trigger, on its own origin. Mistri decides the
-  cut and ends the request with the trigger. The sealed item is stored as it
-  came on the compaction entry and sent back first, and the kept turns keep
-  their reasoning. Nobody can read
-  the item, so `event.content`, the entry's `"summary"` and the result's
-  `:summary` are nil for such a compaction, and `instructions:` do not apply.
-  Only OpenAI can read the item. A later summary that has to be asked with
-  Mistri's text first asks OpenAI for the item's text, in one small request
-  that holds the item alone, and the text updates it. When that request fails,
-  the compaction fails with a reason and the session stays as it was.
-- Under a cost budget, a reply with no priced usage ends the requests of one
-  compaction, as it already ended the attempts before a fallback.
-- On OpenAI the summary Mistri writes itself now stands after the turns it
-  leaves. GPT-6.2 removes the reasoning of a turn that follows a summary the
-  caller wrote. The entry of such a compaction holds `"after" => true`, and an
-  earlier entry replays as it did. The next summary request says where that
-  summary stands, so the kept turns before it are folded in.
-- On Claude, Anthropic writes a compaction's summary in its own compaction on
-  demand, on its own origin and on the models its page lists. Mistri still
-  decides the cut and gives its summary prompt as the instructions. The block
-  is stored as it came on the compaction entry, replay sends it back first,
-  and the kept turns keep their thinking. `Compaction.new(native: false)`
-  asks for Mistri's own summary, which is also written when the provider's
-  cannot be had. `event.status` on `:compaction` is `:native` or `:own`, and
-  `event.error_message` says why the provider's was not used.
-- `Content::Compaction` is a new content block: a provider's own summary, with
-  the provider's name, the block as it came and its text. A provider that
-  compacts answers `compacts?` with true and takes `compaction:` among the
-  options of `stream`. Another provider refuses a session that holds such a
-  block with `Mistri::ConfigurationError`.
-- A request to Anthropic sends the beta header `compact-2026-09-04` when it
-  asks for a compaction or carries a block.
-- `Compaction.new(threshold:)` sets the level where a compaction starts: an
-  Integer of tokens, or a Float for that share of the window. The rule near
-  the window stays under it as the net. A threshold in tokens works for a
-  model with no known window.
-- `agent.context_usage` returns `threshold`, the level in tokens where a
-  compaction starts, and `remaining`, the tokens left until it.
-- `agent.compact(instructions:)` gives one compaction's summary a focus, and
-  `Compactor.call` takes the same keyword.
-- The compaction events say what started a compaction in `reason`, `:manual`
-  or `:automatic`, the level before and after in `tokens_before` and
-  `tokens_after`, which are new members of `Event`, and the seconds it took
-  in `duration`. The compaction entry stores `"trigger"` and `"duration"`.
-- A compaction keeps at most half of what the threshold leaves above the
-  fixed part of a request, so the turns after it have room. Near the window
-  that half is far above `keep_recent:`, and nothing changes.
-- An automatic compaction does not start when nothing has been stored since
-  the last one.
-- A worker that runs inline and has no `compaction:` of its own takes its
-  parent's `threshold:`. A worker in the background runs with what the host's
-  runtime factory returns.
-  `ToolContext#compaction` is the agent's setting, and `ToolExecutor.call`
-  takes `compaction:` to pass one.
-- An agent's compaction asks for its summary with the conversation itself:
-  the system prompt, the tools and the messages up to the cut as the turns
-  sent them, then the summary prompt, as a system message where the provider
-  takes one in a conversation. The request reads the
-  session's prompt cache, and the summarizer reads every tool result whole.
-  On one conversation the request read 91 to 97 percent of its prompt from
-  the cache on Claude, GPT and Gemini and cost 60 to 68 percent less. It runs
-  with the host's thinking and reasoning settings, where the summary request
-  ran with the API's default. A reply that calls a tool is asked for again
-  with the text. A `fallback:`, and `Compactor.call` outside an agent, still
-  send the part before the cut as one text.
-  `Compactor.call` takes `request:` for this.
-- The summary request of a compaction writes no cache. On Anthropic it carries
-  no breakpoint, and on OpenAI from GPT-5.6 on it is sent with
-  `prompt_cache_options` in the explicit mode. Before, its whole text was
-  billed as a cache write that no later request could read: 20,553 tokens on
-  Claude and 15,396 on GPT for one session of 21 turns. A provider is asked
-  for this with `cache: false` among the options of `stream`.
-- The context level is the provider's own count wherever one can be had.
-  `agent.context_usage` has one more key, `estimated`: how many of its tokens
-  Mistri estimated, which is zero after each answer.
-  `agent.context_usage(count: true)` asks the provider to count the next
-  request.
-- A compaction stores the provider's count of the context it leaves, as
-  `tokens_after` on its entry, and the level reads it until a turn reports.
-  Before, the level after a compaction was an estimate that left out the
-  system prompt and the tools, and read as 36 to 74 percent of the provider's
-  count. A call that waits for an approval is counted with an empty result,
-  because Anthropic and OpenAI refuse to count a history that leaves a call
-  unanswered.
-- `keep_recent:` is measured from the prompts the turns reported. Before, a
-  compaction asked to keep 20,000 tokens kept 22,750 on Claude, 39,462 on GPT
-  and 52,960 on Gemini.
-- Before an automatic compaction, when the reported part of the level is under
-  the threshold and twice the estimated part would reach it, Mistri asks the
-  provider to count the request, and the count decides.
-  `Compaction#threshold` returns the threshold.
-- What no turn has reported is estimated by a rule measured on each provider's
-  own counts. Letters and spaces, digits, and all other characters each hold
-  their own number of characters a token on Anthropic, OpenAI and Gemini.
-  Before, every character was a quarter of a token, and half of one in a tool
-  result after a Claude turn, and a session that no provider had answered read
-  as 41 to 68 percent of the provider's count. `Compaction::IMAGE_CHARS` and
-  `Compaction::RESULT_CHARS_PER_TOKEN` are gone.
-- `provider.count_tokens(messages:, system:, tools:)` returns the provider's
-  own count of the input tokens of the request that `stream` would send for
-  the same arguments, on Anthropic, OpenAI and Gemini. Another `origin:`
-  returns nil. A custom provider may answer the same call.
-- A Gemini turn that calls a tool no longer ends with an empty text block.
-  The API closes such a turn with a text part of no text. Mistri stored it,
-  and sent `:text_start` and `:text_end` for it.
-- A Gemini 4 answer that needs more than the 65,536 tokens of one request is
-  continued. When the API ends a request with `CONTINUATION`, Mistri sends the
-  same request again with the API's token and goes on in the same message, up
-  to 32 requests. Such an answer was stored as finished where its first
-  request ended. Its usage counts every request. An answer that reaches the
-  32 requests fails and is not retried.
-- The Gemini provider takes `max_tokens:`, as the Anthropic provider does.
-  Without it a Gemini turn gets the API's default, which is one request.
-- `Usage#context` is what sits in the model's context after a turn that took
-  more than one request, where the counts are the sum of every request.
-  `Usage#context_tokens` is that figure for any turn, and the context level
-  reads it. A `Usage` dumped with Marshal by this release is not read by an
-  earlier one.
-- `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-neon` and `gemini-4-hydrogen`
-  are in the model catalog. Input, thinking and output share their window, so
-  automatic compaction starts at 978,944 tokens on them, where a Gemini 3
-  model starts at 1,032,192. Carbon and Argon hold their introductory price
-  through November 30, 2026, and their list price from then on.
-- `gemini-3.6-flash` and `gemini-3.5-flash-lite` are in the catalog. Google
-  answers a request for `gemini-3.5-flash` with `gemini-3.6-flash`, so the
-  older id resolves to that row and is priced as it.
-- An OpenAI stream emits `:thinking_dropped` when the API removed replayed
-  reasoning, with its reasons, as an Anthropic stream does. GPT-6.2 removes
-  reasoning after a change to the history before it and still answers 200.
-- On OpenAI's own origin the system prompt is sent as a developer message at
-  the start of the input, and no longer as `instructions`. GPT-6.2 appends
-  `instructions` after the input and never caches them, so each request paid
-  for the whole system prompt. Earlier models cache both forms as one prefix.
-  Another origin still receives `instructions`.
-- `gpt-6.2-sol`, `gpt-6.2-astra` and `gpt-6-sol` are in the model catalog,
-  with their windows and prices.
-- The catalog's prices for `gpt-5.6-terra` and `gpt-5.6-luna` are OpenAI's
-  current ones, which are lower. `gpt-5.6-sol` holds its promotional price
-  until the end of November 30, 2026, Pacific time, and its list price from
-  then on. The cost that Mistri reports for these models changes with them.
-- A key of `gates:` that names no tool of the server raises
-  `Mistri::ConfigurationError`, as a key of a `parallel:` hash does. A name
-  spelled another way, or a symbol, matched no tool and said nothing, so the
-  tool it was meant for ran with no approval.
-- `Mistri::MCP::SDKClient` wraps a client of the official MCP Ruby SDK so it
-  goes through `Mistri::MCP.tools`. Mistri still depends on no other gem.
-  The docs say what the bridge needs of any client.
-- A model can read an MCP server's resources. `Client#read_resource` reads
-  one and `Client#resources?` says whether the server has any. For a server
-  that has, `Mistri::MCP.tools` returns one more tool, `read_resource` under
-  the server's prefix, and a resource link in a result names it.
-  `resources: false` leaves the tool out, and `resources: true` offers it for
-  a server that declares none. `allow:` and `deny:` decide it under the name
-  `read_resource`. `Client#listing` carries `"resources"`.
-- An embedded MCP resource with bytes is no longer dropped. An image is
-  shown, bytes of a text type are read as text, and other bytes are saved to
-  the agent's scratchpad, with the path in the result.
-- `ToolContext#scratchpad` is the agent's scratchpad, with `save_binary` for
-  bytes a tool cannot show.
-- MCP sign-in checks the issuer of a callback. `OAuth.complete` takes `iss:`,
-  the callback's `iss` parameter, and refuses a callback that names another
-  issuer, or names none where the authorization server says it sends one,
-  before the code is sent anywhere (RFC 9207). A host that does not pass it
-  gets no check.
-- A dynamic registration that returns a secret and names no method is
-  accepted. The method is the one Mistri asked for, and with none asked for
-  the secret is not kept. A registration now sends `application_type`.
-- `OAuth.start` takes `client_metadata_url:`. A server that takes a client ID
-  metadata document gets that address as the client ID, and nothing is
-  registered. `OAuth.client_metadata` returns the document to serve.
-- `OAuth.start` raises `OAuth::IssuerChanged` when the server does not name
-  the issuer a client was registered with. It raised `Mistri::MCP::Error`,
-  which `IssuerChanged` is.
-- A refused token request raises `OAuth::TokenError`, with `status` and
-  `reason`, and `OAuth::InvalidGrantError` for a grant that is spent. Both
-  are a `Mistri::MCP::Error`, and the message is unchanged.
-- `Mistri::AuthenticationError` carries the `WWW-Authenticate` header of the
-  refusal as `challenge`. `OAuth.challenge(error)` reads its Bearer
-  parameters, and `OAuth.step_up_scope` joins the granted scope with the one
-  a 403 asks for. `OAuth.start` returns the scope it asked for as `"scope"`.
-  After a 403 for more scope the MCP client no longer asks the token callable
-  a second time.
-- A token callable that takes `refused:` is given the token the server
-  refused when it is asked again after a 401.
-- `OAuth.discover` reads how a server signs in and registers nothing.
-  `OAuth.revoke` ends a token at the authorization server.
-- `tolerant: true` on the sign-in calls accepts a resource document for the
-  origin or a path above the server, an issuer one trailing slash apart, and
-  a server of the 2025-03-26 revision with no resource document. It is off by
-  default. An exact refusal names what tolerant discovery accepts: for the
-  first two of the three the error ends with `that tolerant: true accepts`.
-  `offline_access: true` on `OAuth.start` adds that scope when the
-  authorization server lists it. It is off by default too.
-- The generated MCP connection model locks its row for a token refresh, takes
-  the refused token, and passes the callback's `iss`. Two processes that
-  refreshed one connection at once lost the sign-in.
-- An MCP client tells its host more. `on_notification:` is called with each
-  notification a server sends while the client reads, such as a changed tool
-  list. The kept list is not changed by it. `progress: true` asks for progress
-  with each tool call. `Client#state` says whether the server answered, could
-  not be used or needs a sign-in, and `Client#failure` says why.
-- A bridged tool whose MCP server cannot be used names the server, by the
-  prefix the host gave it, and says when the server needs a sign-in. A call to
-  a server whose connection could not be opened is reported as a call that did
-  not run. It was reported as one that may have completed. So is a call that
-  the host's token callable ended before it was sent, and one whose time limit
-  passed while it waited for another call. A token callable that raises
-  `OAuth::InvalidGrantError` makes the state `:needs_sign_in`.
-- A bridged MCP tool's description is cut at 4,096 characters, and ends with a
-  line that says so. A description is text from the server that the model
-  reads as guidance, and it had no bound. `description_limit:` on
-  `Mistri::MCP.tools` and `Mistri::MCP.bridge` sets another number, and `nil`
-  sets none.
-- A host has three more choices over what an MCP server's text can do.
-  `instructions_as: :user` sends a server's instructions as text of a user
-  turn on every provider, where they are a system or developer message by
-  default. `trust_hints: false` means no tool is marked to run beside others
-  by the server's `readOnlyHint`. `Mistri::MCP.digest` returns the SHA-256 of
-  a tool's definition and `Mistri::MCP.changes` the names of the tools that a
-  fresh listing adds, removes and changes. `Tool.define` takes
-  `instructions_as:` too.
-- The MCP client speaks the 2026-07-28 revision, which has no handshake and no
-  session. Before its first request it asks the server which revisions it
-  speaks, with `server/discover`, and remembers the answer. A server that
-  offers 2026-07-28 gets requests that carry the revision, the client's name
-  and its capabilities in `_meta`, and over HTTP the headers `Mcp-Method`,
-  `Mcp-Name` and `Mcp-Param-*` for each parameter a tool marks with
-  `x-mcp-header`. A tool whose marks break the rules of the revision is left
-  out of the list, with a warning, and `Client#left_out` names it. An older
-  server gets the handshake of 2025-11-25 as before. `client.listing` holds
-  the revision as `"protocolVersion"`, so a client built from a stored listing
-  asks nothing. A call that a 2026-07-28 server answers by asking for input
-  ends as a tool error that says so, because the client declares no
-  elicitation. A call that such a server asks for again with state is sent
-  again, three times at most. The server took the first round, so a later
-  round that is not delivered raises `Mistri::AmbiguousDeliveryError`, and is
-  not reported as a call that did not run. `Client::PROTOCOL_VERSION` is now
-  `"2026-07-28"`, and `Mistri::MCP::Error` has `data`.
-- A JSON-RPC error from an MCP server no longer costs its connection. The
-  error was raised while its response was still being read, which closed the
-  connection. It is raised once the response is read.
-- A request that the host ends early no longer answers the next one. A
-  `Timeout` around an agent run or an MCP call raises an error that is not a
-  `StandardError`, so nothing closed the connection, and the response stayed
-  half read on it. The next request on the same provider or MCP client read
-  those bytes: a provider's stream raised `Net::HTTPBadResponse`, and
-  `Transport#post` returned the earlier request's answer. A connection is now
-  closed whenever its response was not read to the end. One local streaming
-  request takes the same time as before, 521 and 508 microseconds.
-- A bridged MCP tool stops after 300 seconds. A server that keeps sending
-  messages and never answers a call restarted the read timeout with each one,
-  so the call, and the run with it, had no end. `Mistri::MCP.tools` and
-  `Mistri::MCP.bridge` now take `timeout:`, the seconds one call may take in
-  all: 300 unless the host passes another number, and `nil` for no limit. The
-  call ends as a tool error that says the tool timed out and may have
-  completed. The client sends `notifications/cancelled` for the call, the
-  server and its session are kept, and the next call works. A host's own
-  `Timeout` around `Client#call_tool` ends the same way.
-- A call over Streamable HTTP returns when its answer arrives. It returned when
-  the server ended the stream, and one public server keeps every stream open
-  for ten seconds after the answer. A stream that is still open a tenth of a
-  second after the answer is left and its connection is closed. A stream that
-  ended is read to its end as before, so its connection is kept.
-- A failed call over Streamable HTTP keeps its session. After a timeout, a
-  dropped stream or a response over a limit, the session was forgotten and the
-  next call did the handshake again. The connection is now closed and the
-  session is kept. A timeout sends `notifications/cancelled` and raises
-  `Mistri::MCP::Error` for a list, where it raised `Mistri::ProviderError`. A
-  tool call raises `Mistri::AmbiguousDeliveryError` as before.
-- `read_timeout` is the wait for one message over Streamable HTTP too. A
-  server that sent a comment each second to keep its stream open held a call
-  with no end, because each byte started the wait again.
-- A stream that a server ended before the answer is asked for again. When an
-  event carried an id, the client waits the `retry` the server named, or one
-  second, and sends a GET with `Last-Event-ID`, once. `Last-Event-ID` is no
-  longer accepted in `headers:`.
-- `Client#close` ends an HTTP session with a DELETE, as the spec asks. It waits
-  five seconds at most and forgets the session whatever the server answers.
-- An MCP server that refuses a request is named in the error. The message was
-  `provider request failed`. It is now `the MCP server answered HTTP 400`, with
-  the message of a JSON-RPC error when the body holds one. The class, `status`
-  and `body` are as before.
-- A timeout no longer ends a stdio MCP server. When `read_timeout` passed, the
-  server was ended and the next call started a new one, so one slow call lost
-  whatever the server held, such as an open browser page. The client now sends
-  `notifications/cancelled` for that request, stops waiting and keeps the
-  server, and an answer that arrives later is ignored. The handshake is never
-  cancelled. Before the next request, the client asks the server one question
-  that changes nothing: `ping`, or `server/discover` for a server of
-  2026-07-28. A server that answers is kept. A server that does not answer
-  within `read_timeout`, counted from the request that got no answer, is
-  ended, and the request starts a new one.
-- A stdio MCP server's own requests are answered. A `ping` sent while a call
-  waited got no answer, and neither did any other request. A request that
-  carried the id of the waiting call was taken for its answer:
-  `Client#call_tool` returned nil and the bridged tool raised. The client now
-  answers `ping` with an empty result, refuses any other request with error
-  -32601, and takes only a response for an answer. The same holds over
-  Streamable HTTP, where a reply is a POST on a second connection, because
-  the first is taken by the stream of the call.
-- A stdio server that sends ids back as strings can be used. Its answer to the
-  handshake was never matched, so the client timed out.
-- A line that is not JSON no longer ends a stdio MCP server. Some servers print
-  a banner or a debug line on stdout. The line is skipped and written to the
-  host's standard error, and the call goes on.
-- A call to a stdio MCP server that has stopped reading its input ends at
-  `read_timeout`. A call with large arguments had no end. That server is ended
-  and the next call starts a new one with a new handshake.
-- `Client#close` lets a stdio MCP server end by itself. It closes the server's
-  input and waits half a second before SIGTERM, which was sent at once.
-- An image holds strict base64, whatever form it was built from.
-  `Content::Image` kept the text it was given, and every provider refuses
-  base64 with line breaks, which is what `Base64.encode64` writes. Anthropic
-  and OpenAI also refuse base64 without padding or in the URL-safe alphabet.
-  One such image got a 400 for the whole request and stayed in the session, so
-  every later request was refused too. The constructor now keeps text that is
-  strict as it is, and reads any other form the way MIME reads base64, in
-  either alphabet, and writes it again once. `from_data_uri` and the MCP
-  bridge go through it: an image from an MCP server is no longer decoded and
-  encoded on its way in, and one in the URL-safe alphabet is no longer
-  damaged. A session that such an image ended works again when it is read.
-  Building an image costs about 0.4 ms for each megabyte. A session builds its
-  messages again for each request, so a request costs about 1 ms more for
-  each megabyte of images the session holds.
-- An image that Anthropic or OpenAI would refuse no longer ends the session.
-  A tool result or a user turn with a BMP, an SVG or another format the two
-  do not take got a 400 for the whole request, and the image stayed in the
-  session, so every later request was refused too. On Anthropic so did a JPEG
-  labelled as a PNG, which is what an MCP server that names no type for its
-  image produced. Both providers are now sent an image by its first bytes: a
-  PNG, JPEG, GIF or WebP with the type its bytes show, and any other image as
-  a line of text that says an image was not sent and why. The session keeps
-  the image as it was stored, so a session that such an image ended works
-  again. `Content::Image#detected_mime_type` answers the type found. Gemini
-  is sent every image as before. An image over a provider's size limits, or
-  one whose data is broken, is still refused.
-- The calls of one turn take effect in the order the model wrote them. They
-  ran on up to four threads in any order, so a read could run before the write
-  sent ahead of it. A tool now runs alone, in its place, unless it is defined
-  with `parallel: true`, and marked calls that sit next to each other run
-  together. When a call that runs alone fails, is refused or is blocked, the
-  calls after it are not run and each answers `Not run: ...`. A call that
-  waits for approval holds back the calls after it, marked or not, where every
-  call after it used to run at once. A call that needs approval waits with it,
-  unless a call that is not marked and does not wait comes between them.
-  `read_file`, `grep`, `list_files`, `find_in_file`, `read_memory`, the skill
-  reader, tool search, `spawn_agent` and a named sub-agent are marked.
-  `MCP.tools` marks a tool whose server lists it with `readOnlyHint: true`,
-  and takes `parallel:` to overrule that. A call that runs by itself runs on
-  the calling thread. The description of `edit_file` says that edits in one
-  turn apply in order.
-- A GPT or Gemini model receives an image a tool returns. The OpenAI and
-  Gemini serializers sent the line `[1 non-text block(s) omitted]` in its
-  place, so only a Claude model ever saw a screenshot its tool took. A result
-  with an image is now sent to OpenAI as an array of text and image parts, and
-  to Gemini with the image nested in the function response. A result of text
-  alone is sent as before. Every request that carries such a result now costs
-  the image's tokens on these providers, and a provider that refuses an image
-  refuses the request.
-- A failed tool result that holds an image no longer ends an Anthropic
-  request. The API takes text alone in a failed `tool_result`, so the image
-  is sent after the results of the turn, behind a line that names the tool.
-- The `:retry` event's note and the run log name what failed, as in
-  "attempt 1 failed (OverloadedError 529); retrying in 0.9s".
-- A host's documents and the scratchpad are one path space, and workers share
-  it. `files:` on the agent takes the host's workspace: the agent binds the
-  document tools itself, a path under `scratchpad/` goes to the scratchpad's
-  workspace and every other path to the host's. A child takes `files:`,
-  `scratchpad:` and `sandbox:` as agent options. A worker with a scratchpad is
-  told a folder of its own, `scratchpad/agents/<name>-<id>/`, to write what it
-  finds in as it goes. A path from the model is now checked before any
-  workspace is asked: relative, no empty part, `.` or `..`, no backslash.
-- An agent can run code the model writes. With `sandbox:` the agent adds
-  `run_code`: JavaScript that reads and writes the agent's documents, calls
-  its other tools, and returns only its answer, so a sum or a join over a
-  large result costs a few hundred tokens. `Mistri::Sandbox::QuickJS` runs it
-  in QuickJS compiled to WebAssembly inside the host's process, on the
-  optional `wasmtime` gem, with no shell and no second machine. A run is
-  stopped at ten seconds of the code's own computing, at five minutes with the
-  calls it makes, and at 64 MB, and writes 5 MB to documents at most. A call
-  from code passes the tool's contract, its timeout, `before_tool`, the
-  approval rule and `after_tool`, emits its events, and is stored as a
-  `code_call` entry with a short copy of its arguments and of its result. A
-  tool that needs approval, or that ends the turn, is refused in the code.
-  `files` in code works through the built-in document tools, so a host's own
-  document tool is reached only as a tool. A write from code replaces a
-  document only when the code has read or written it through `files`, in that
-  run or an earlier one, and it has not changed since. What code read or wrote
-  is kept in the session as `code_documents` entries, for the 1,000 documents
-  learned last, so this holds after a restart and after a compaction. The
-  result of `run_code` keeps 10,000 bytes, and its description tells the model
-  to write a longer output to a document. The gem keeps zero runtime
-  dependencies: a host that passes no sandbox loads nothing new.
-- An agent takes a scratchpad. With `scratchpad:`, a workspace the host
-  scopes to the session, the whole of a tool result over its limit is saved
-  under `scratchpad/tool-results/` and the stored result is its first 2,000
-  bytes and a line with the size and the path. The agent adds the document
-  tools when the host passed none, and a note tells the model what the
-  scratchpad is for, again after a compaction with what it holds. The folder
-  of saved results is read-only to the model. A tool takes `result_limit:`
-  for a limit of its own and `save_result: false` to be cut and never saved.
-- The document tools read, search and write in parts. `Tools.files` now
-  returns `read_file`, `write_file`, `edit_file`, `grep`, `list_files` and
-  `delete_file`. `read_file` states the total and the document's version,
-  cuts a line over 2,000 characters and states the offset that
-  `unit: "characters"` reads on from. `grep` takes a regular expression over
-  one document or a folder, with context lines or a count, and shows a match
-  on a long line with the characters around it and its offset in the document.
-  One search takes five seconds at most. Both size what they return to the
-  result limit in force, which a tool's handler reads as
-  `context.result_limit`. `list_files` shows sizes from the new optional
-  workspace method `sizes`. `write_file` takes `if_version`: it
-  replaces an existing document only at the version that was read, and a
-  refusal returns the document as it is. `delete_file` is new.
-  `find_in_file` is no longer among `Tools.files`. A document that is not
-  valid UTF-8 is named as not text and never shown, and `grep` leaves it out.
-- A tool result is bounded where it is stored. One result larger than the
-  model's window left a session over the window for good, because a
-  compaction keeps a turn whole. A result now keeps its start, 50,000 bytes
-  at most, and a last line that states its true size, that the rest was not
-  kept, and that the tool can be called again for a narrower part. The
-  results that answer one assistant message share 200,000 bytes, and the
-  largest give way first. `after_tool` still receives the whole result. The
-  tool message gains `cut`, the true bytes and lines, which no provider is
-  sent. `result_limit:` on the agent takes a `Mistri::ResultLimit` with
-  other numbers, or false to store every result whole.
-- The token estimate counts a tool result at two characters a token after a
-  Claude turn. Claude counts the text of a tool result at about two
-  characters a token, and the estimate used four for every provider, so a
-  session of large results was compacted later than its window allowed.
-- The cache lock adapter warns when it is given a null cache store. A null
-  store, the Rails default in development and test, answers every
-  `unless_exist` write with success, so `Locks::RailsCache` granted every
-  lease and two runs could write one session at once. The session was then
-  refused by every later run. `Locks::RailsCache.new` now prints a warning
-  for such a store.
-- An empty completion after an answer ends the turn. A model that has written
-  to the user and then called a tool often adds nothing to the tool's result.
-  Mistri took that empty completion for a failed attempt and sent the same
-  request up to three more times, and each answer was empty again. An empty
-  completion is now retried only while the model has written no text since
-  the user's last message. The result of a run that ends this way reads the
-  text the model wrote, as `result.text` and `result.said`, where the final
-  message is empty.
-- The instructions of an MCP server reach the model. `MCP.tools` sets them on
-  each bridged tool as `Tool#instructions`. An agent appends the instructions
-  of every server to the conversation with its first request, as one reminder
-  that holds a text block for each server, cut at 2,000 bytes. When they are
-  more than 20,000 bytes together, the instructions of a server whose tools
-  are all deferred are appended after one of its tools is loaded. They are
-  appended again after a compaction that summarized them. `MCP.tools` takes
-  `instructions: false` to leave a server's instructions out, and a string to
-  send the host's own text in their place.
-- An authorization failure on an MCP server has its own error message. A 401
-  or 403 from an MCP server raised `AuthenticationError` with the message
-  "invalid or missing API key", which describes a model provider. The message
-  now states that the MCP server did not authorize the request. The class,
-  the status and the response body are unchanged, and an error raised by a
-  host's token callable is passed on as it is.
-- A bridged MCP tool whose server cannot be reached reports that it did not
-  run. The failure happens in the handshake, before the call is sent, and the
-  tool result read "The tool may have completed partially; verify its effects
-  before retrying", so a model reported a possible partial effect to the
-  user. `Client#call_tool` now raises a copy of an error from before the call
-  was sent, tagged with `MCP::NotSent`, and the bridged tool's result states
-  that no connection could be established and the tool did not run.
-- An MCP client can be built from a stored listing. `Client#listing` returns
-  the server's tools and its instructions as JSON for a host to store, and a
-  client built with `listing:` returns them without a request and connects
-  only when a tool is called. Building an agent over many servers then opens
-  no connection, and a stdio server is not started until one of its tools is
-  called. `Client#instructions` returns the instructions the server sent in
-  its initialize result.
-- An OpenAI stream failure keeps its reason. The Responses API can send a
-  failure's code and message nested under `error`, and Mistri read them only
-  at the top of the record. The turn ended as `provider error`, and a refusal
-  under a content policy was taken for an unknown failure and retried. The
-  error now carries the code and the message, and such a refusal fails at
-  once, as the reliability guide says it does.
-- `read_agent` reads a worker's log a page at a time. It showed the last 200
-  entries at most, so the model could not see how a long piece of work began.
-  Each line now starts with the entry's number, `offset` reads from any
-  entry, `limit` takes the place of `tail`, which is still read, and a page
-  gives the offset and limit that read on. `Child#transcript` takes `from:`
-  and `to:` and `Child#size` counts the log.
-- A tool schema may declare JSON Schema draft-07 as well as 2020-12. Common
-  schema generators emit draft-07, and an MCP server that declared it on its
-  tools could not be used. The two read the same for what Mistri validates,
-  apart from three shapes that are refused: `items` as an array, a constraint
-  beside a `$ref`, and `prefixItems` in a draft-07 schema.
-- `MCP.tools` leaves out a tool it cannot bridge and keeps the rest of the
-  server. One tool with a schema Mistri could not validate used to raise for
-  the whole list, and a name the server listed twice failed Agent
-  construction. The tool and the reason go to a warning, or to the block
-  when one is given, and a host that would sooner fail raises from the block.
-  `MCP.bridge` still raises for the one definition it is given.
-- Tools can be loaded on demand. A tool marked `deferred: true`, or a whole
-  MCP server bridged with `MCP.tools(client, deferred: true)`, is not shown to
-  the model until it is needed, so a long tool list no longer costs its
-  definitions on every round. An agent that holds a deferred tool adds a
-  `tool_search` tool: the model asks in words, the best matches are loaded,
-  and it calls them from its next step. A search loads five tools unless
-  `limit` gives another count, twenty at most, and no more than 20,000 bytes
-  of definitions, except that its first tool always loads. A query that is a
-  tool's name, or `select:` and a list of names, loads those tools and no
-  others, as many as it names within the same bounds. A tool is not loaded
-  twice: a search that finds a tool loaded names it in its result, so the tool
-  stays loaded while that result is in the history. A call to a deferred tool
-  that was not loaded does not run, and its error names the search to run. A
-  load is stored with the session, so a later run offers the same tools. A
-  compaction keeps the names of the loaded tools, and the summary message
-  lists them with an instruction to load the needed ones again. A call to one
-  of them with invalid arguments is reported as a call to a tool that is not
-  loaded. A tool result can load tools itself with
-  `ToolResult.new(content:, loads:)`.
-- The names of the deferred tools are listed in the conversation: the agent
-  appends a system message with `reminder` set, which is not the user's
-  message. A reminder is sent as a system message to the Anthropic models that
-  take one in the middle of a conversation, as a developer message to OpenAI,
-  and as text of a user turn to every other model, origin and provider. A
-  provider class of the host's own is given a reminder as a user message
-  unless it answers `system_messages?` with true, and `Providers::Fake`
-  records it as the session holds it. The definition of `tool_search` does not
-  change with the list, so connecting a server keeps the prompt cache.
-- A load keeps the prompt cache on Anthropic and OpenAI. On Anthropic a loaded
-  definition travels marked to stay out of the prompt and a load is a
-  reference to it. On OpenAI, for gpt-5.4 and later except the nano models, a
-  load is an item in the input that makes the tools callable from there on. A
-  provider built for another origin takes `defers_tools: true` when that
-  origin supports these forms. Agents that are given the same tool objects
-  share the search index.
-- A sub-agent pool may hold deferred tools. The `spawn_agent` definition then
-  names only the tools that are not deferred, and its `tools` argument takes
-  any string in place of a fixed list of names. A name outside the pool is
-  still refused, with an error that counts the deferred tools and does not
-  name them. A child that is granted the whole pool gets its own
-  `tool_search`.
-- A bridged MCP tool gets a name every provider takes. MCP allows dots,
-  slashes and any length in a tool name, and one name the model's API refused
-  failed the whole request. A name of letters, digits, underscores and
-  hyphens, 64 at most and not starting with a digit or a hyphen, is unchanged.
-  Any other has its unsafe characters replaced and ends in a short hash of the
-  whole name, so it depends only on the prefix and the remote name. That
-  includes a name only one provider took. `MCP.local_name` gives the local
-  name and `MCP.bridge` takes `name:` for a host's own.
-- An MCP server's answer is no longer held to 20,001 JSON tokens when it
-  arrives as an SSE stream. The same answer as a plain JSON body or over
-  stdio was never counted, so a server with a long tool list could be listed
-  on two transports and refused on the third. The byte, depth and number
-  limits stay.
-- With `client_secret_basic`, an MCP token request carries the client id only
-  in the Basic header. It was also sent in the form, and some token endpoints
-  refuse that combination.
-- Files are read as UTF-8 wherever the process runs. In a process with no
-  UTF-8 locale (cron, a systemd unit, an image with no `LANG`) the JSONL store
-  could not load a session that held a non-ASCII character, a skill or a
-  definition with one failed to load, and a workspace file with one was read
-  as an invalid string. A skill named after a file with a non-ASCII name was
-  listed under a name it could not be read by.
-- A large tool list no longer ends every OpenAI run. The Responses stream
-  repeats the request's tool definitions in its own events, and the 20,001
-  token ceiling on a stream record refused that once the list was large
-  enough. OpenAI and Anthropic stream records are no longer held to that
-  ceiling: the arguments of a tool the host runs arrive there as encoded
-  strings with their own limits. Gemini records and MCP SSE records keep it,
-  and every record keeps its byte, depth and number limits.
-- A finished worker is read from the end of its log. On a store that answers
-  `size`, the first `Child#status`, `report` or `error` reads its last entry,
-  and the first `Child#transcript(tail:)` reads only the entries it returns.
-  The check before a spawn and `list_agents` used to load the whole log of
-  every worker the session ever had. A worker that has not finished is still
-  read whole, once, and a `Child` that holds its log reads on from it.
-- A session starts at its newest checkpoint. A compaction entry carries the
-  sub-agent links, the delivered reports and the old-style call ids with an
-  approval from before it, and a session reads, replays and audits from its
-  `kept_from` on, however long the log is. A new `Session` on the memory or
-  Active Record store reads back from the end to find it; `size` and
-  `load(..., to:)` are the opt-in for a custom store. `Session#checkpoint`
-  writes a compaction and refuses an unsafe start, and `Session#open_from` is
-  the earliest position replay must keep. A tool call id is unique within the
-  window, a decision repeated for a call older than it raises, and a
-  compaction never cuts past a steer or report that is not folded in. An
-  approval decision records the request it answers and applies only to it.
-- A compaction is no longer declined when the recent turns end on a tool call
-  whose result was never recorded. The keep budget was measured to the start
-  of the session in that case, so nothing was left to summarize. A kept tail
-  that fits the keep budget is now always left whole. After a compaction
-  entry appended by hand it could be summarized again.
-- A wait on a worker reads the worker's log once and then only what was
-  appended since. `read_agent` with `wait` used to load the whole log twice on
-  every poll. A `Child` keeps its own copy of a string `session_id` and
-  `Child#session_id` returns a copy, as a Session does with its id.
-- A session's string id is fixed when the Session is built. `Session.new`
-  keeps its own copy of it and `Session#id` returns a copy. Changing the string
-  a session was given used to redirect it, and could mix two sessions' entries
-  once a session held what it had read.
-- The install generator creates the session table with one index, the unique
-  index on `[session_id, position]`. The index on `session_id` alone was
-  redundant. An existing table is unaffected.
-- The Active Record workspace no longer keeps a database connection checked
-  out. On Rails 7.2 and later, the first atomic edit of a job held one until
-  the job ended. The single-value workspace recipe in the guide now borrows
-  its connection the same way.
-- With `Mistri.locks` set, `run`, `resume`, `task`, and `compact` lease the
-  session; a second runner raises `Mistri::SessionBusyError` (with
-  `session_id`) before appending. A session has one lease: a sub-agent's
-  runner holds it for the child, and `Agent.new(lease: false)` takes none.
-  When the lock backend is down a top-level run warns and goes ahead without
-  it; a sub-agent still fails with a report. After a failed release the
-  session stays busy until the lease expires.
-- A failed lease renewal warns and retries; it used to stop renewing.
-- `Locks::RailsCache` raises `Mistri::Error` when a cache write fails; an
-  outage used to read as a held lease.
-- A session reads its log from the store once and then only the entries
-  appended since, where each turn used to load the whole log three times. The
-  built-in stores support it through `load(session_id, from: 0)` and
-  `settled?`. A custom store without them is read whole as before, and so is
-  every read inside an open database transaction. The Active Record store
-  raises `ConfigurationError` when the rows it reads are not at consecutive
-  positions.
-- The JSONL store creates session files with mode 0600; existing files keep
-  their mode. A partial last line left by a crash no longer blocks loading,
-  and the next append starts on a fresh line.
-- The JSONL store rejects a session id outside `[A-Za-z0-9_-]{1,249}` with
-  `ArgumentError`. It used to rewrite such ids, so `a/b` and `a-b` shared one
-  file. Default ids are UUIDs and unaffected.
-- `Agent#run` and `Session#steer` reject whitespace-only text with
-  `ArgumentError`; `run` still accepts images alone. A blank text block, once
-  appended, failed every later turn on providers that reject it.
-- Stdio MCP servers no longer inherit the host environment, which holds
-  provider keys and other host secrets. The child gets the client's `env:` and
-  a fixed list from the host: identity and `PATH`, RubyGems paths, locale and
-  temp files, and CA bundle paths. `docs/mcp.md` names each variable. Pass any
-  other variable a server needs, such as a proxy setting, through `env:`.
-- Provider defaults move to the current models: `claude-opus-5-5`,
-  `gpt-6.1-sol`, and `gemini-3.8-flash`. `claude-fable-5-2`, `claude-opus-5-5`,
-  `claude-sonnet-5-5`, `claude-haiku-5-5`, `gpt-6.1-sol`, `gpt-6.1-terra`,
-  `gpt-6-luna`, and `gemini-3.8-flash` join the model catalog with published
-  context limits and pricing, including Haiku 5.5's higher rates above
-  100,000 prompt tokens and Gemini 3.8 Flash's January 2027 price change.
-- A changed system prompt, tool definition, or transient context transform no
-  longer ends an Anthropic session. Current Claude models reject earlier
-  thinking once any of those change, and every later request failed the same
-  way. Requests with adaptive thinking on the official origin now ask the API
-  to drop thinking it cannot verify. The stream reports each drop as a
-  `:thinking_dropped` event, and the run log warns. A `block_binding` the host
-  sets in `thinking:` is sent as given.
-- Compacted replay drops pre-compaction thinking for every Anthropic model
-  except the older ones the catalog names. A new model is safe before it is
-  catalogued; Fable 5.2 failed its first compaction without this.
-- The Anthropic serializer no longer sends whitespace-only text, or a user
-  turn that holds nothing else. A session that stored one answers again.
-- OpenAI tools are sent with `strict: false`. Left unset, the Responses API
-  made each schema strict, and the model invented a value for every optional
-  field.
-- Gemini receives a skill the model loaded in its system instruction as well
-  as in the tool result. Gemini treats instructions inside a tool result as
-  untrusted and ignored a loaded skill about half the time.
-- `read_skill` marks an unknown skill name as a failed tool result.
-- The description a provider sees for a tool with `needs_approval` says that a
-  person reviews the call. A model that could not see the gate sometimes asked
-  the user in text and never reached it. `Tool#description` is unchanged.
-- The retired `gemini-2.5-pro` and `gemini-2.5-flash` leave the model catalog.
-  A cost-budgeted agent that names one now fails at construction.
-- `claude-sonnet-5` is priced at its standing rates again. Anthropic cancelled
-  the September 2026 increase the catalog applied, so its costs were
-  overstated from that date.
-- Partial JSON previews drop an overflowing number without a Ruby float
-  warning.
-- Compaction summaries are handoffs in seven fixed sections: the requests
-  that shaped the work in the user's words, constraints, exact facts and
-  references, decisions, progress, open failures, and current work with the
-  next step, with fold rules for later checkpoints. The summarizer records
-  what each party said as theirs and keeps current values only. The replay
-  preface presents the summary as a handoff from another model. The request
-  carries about 340 more words of instructions, negligible next to the
-  transcript, and summaries come out 40 to 90 percent longer on the eval's
-  small scenarios, so a compaction takes proportionally longer to generate.
-- The eval comparison tracks scenario digests per size, so a baseline that
-  holds several sizes no longer reads a smaller candidate run as a changed
-  scenario, and a changed workload is named as scenario/size.
-- `Compaction.new(fallback:)` names a second summarizer, a provider or a
-  model id, that gets one try when the session's provider cannot write a
-  usable summary, a refusal included; a fallback naming the primary's own
-  model is skipped. The compaction entry records which model wrote the
-  summary, the `:compaction` event carries that reply in `message`, and a
-  failure reason now names the model. An attempt without usage counts as
-  unknown cost; a cost-budgeted agent validates the fallback's pricing at
-  construction and never dispatches it after an unpriced attempt.
-- The summary request has its own output limit, `Compaction.new(max_tokens:)`
-  (16,384 by default, capped at the model's published output limit, sent as
-  Anthropic `max_tokens`, OpenAI `max_output_tokens`, and Gemini
-  `maxOutputTokens`), and runs with the API's default thinking and reasoning.
-  A host's chat limit, thinking budget, or reasoning effort no longer shapes
-  or truncates the summary. A `max_tokens:` stream override now bounds one
-  request's output on every built-in provider.
-- A rejected summary appends a `compaction_failed` entry with the reason and
-  its trigger, emits `:compaction_failed` with the reason in `error_message`,
-  and logs a warning through `Mistri::Sinks::Logger`. Automatic compaction
-  stops after three failed automatic attempts in a row until a compaction
-  succeeds, instead of billing a full-context request every turn; manual
-  attempts are recorded but do not count.
-- Compaction rejects incomplete summaries instead of replacing replay with
-  partial context. Manual compaction raises `CompactionError`; automatic
-  compaction retains the previous context and counts the failed attempt's
-  usage. Custom providers must return `stop_reason: :stop`, nonblank text,
-  and no tool calls for a successful summary.
-- `gpt-6-astra` and `claude-fable-5-1` join the model catalog with published
-  context limits and pricing. Provider defaults are unchanged. Compacted
-  replay drops Fable 5.1 thinking bound to the old prefix, preserving tool
-  calls, results, the durable transcript, and new post-compaction thinking.
-- `claude-opus-5` joins the model catalog with its published pricing and
-  context window, verified against the live API.
-- Fuzzy edits preserve the final LF or CRLF separator when the search text
-  does not include it, rather than joining the replacement to the next line.
-  Trailing blank lines remain part of the search anchor and its diagnostics.
+On Claude and GPT the provider now compacts a session itself, and the context
+level is the provider's own count. GPT-6.2 and Gemini 4 are supported. Tools
+can be loaded on demand, a large tool result stays out of the context, and an
+agent can run code the model writes. The MCP client speaks the 2026-07-28
+revision and keeps a server through a slow call.
+
+An entry under Changed can need work in a host, and `UPGRADING.md` says what to
+do for each. The guides under `docs/` describe how each feature works.
+
+### Changed
+
+- **Compaction:** On Claude and GPT the provider writes the summary in its own
+  compaction, so the kept turns keep their thinking and reasoning. This holds
+  on the vendor's own origin, and a request to Anthropic for it sends the beta
+  header `compact-2026-09-04`. `Compaction.new(native: false)` asks for
+  Mistri's own summary, which stays the fallback and the only way on Gemini.
+  (#157)
+- **Compaction:** Nobody can read a GPT compaction. `event.content`, the
+  entry's `"summary"` and `result[:summary]` are nil for it, and
+  `instructions:` do not reach it. (#157)
+- **Compaction:** A session whose latest compaction a provider wrote runs only
+  on that provider. Another provider refuses it with `ConfigurationError`.
+  (#157)
+- **Compaction:** Mistri's own summary is a handoff in seven fixed sections,
+  asked for with the conversation itself. The request reads the session's
+  prompt cache and every tool result whole, and has its own output limit,
+  `Compaction.new(max_tokens:)`, 16,384 by default. On OpenAI that summary
+  stands after the turns it leaves. (#64, #68, #157)
+- **Compaction:** A summary that is empty or cut short is rejected. A manual
+  compaction raises `CompactionError`. An automatic one keeps the context,
+  appends a `compaction_failed` entry, emits `:compaction_failed`, and stops
+  after three failures in a row. (#63, #64)
+- **Compaction:** The context level is the provider's own count wherever one
+  can be had, and `keep_recent:` is measured in it. Before, a compaction asked
+  to keep 20,000 tokens kept 39,462 on GPT and 52,960 on Gemini. The level
+  reads higher than the old estimate, so a compaction starts earlier. (#157)
+- **Compaction:** A compaction keeps no turn that the one before it kept, and
+  at most half of the room under its threshold, so it can keep less than
+  `keep_recent:`. No automatic compaction starts when nothing was stored since
+  the last one. (#157)
+- **Agent:** A turn that a provider refuses as longer than the model's window
+  is compacted and sent once more, with the reason `:overflow`. The refusal has
+  the new type `ContextTooLongError`, a kind of `InvalidRequestError`, on all
+  three providers. (#157)
+- **Agent:** `run` and `Session#steer` raise `ArgumentError` for text that is
+  only whitespace. (#77)
+- **Tools:** The calls of one turn run in the order the model wrote them. A
+  tool runs alone, on the calling thread, unless it is defined with
+  `parallel: true`. When a call fails or is refused, the calls after it answer
+  `Not run`, and a call that waits for approval holds back the calls after it.
+  (#149)
+- **Tools:** A tool result is stored with 50,000 bytes at most, and the results
+  of one turn share 200,000. A cut result ends with its true size.
+  `result_limit:` on the agent sets other numbers, or `false` for none. (#147)
+- **Tools:** `Tools.files` returns `read_file`, `write_file`, `edit_file`,
+  `grep`, `list_files` and `delete_file`, and no longer `find_in_file`.
+  `read_file` and `grep` answer in parts, and `write_file` takes `if_version`.
+  (#147)
+- **Tools:** A path from the model is refused before any workspace is asked
+  unless it is relative, with no empty part, `.`, `..` or backslash. (#147)
+- **Tools:** The description a model sees for a tool with `needs_approval` says
+  that a person reviews the call. `Tool#description` is unchanged. (#78)
+- **Images:** A GPT or Gemini model is sent the image a tool returns, where it
+  was sent a line that said a block was left out. Such a request now costs the
+  image's tokens. (#148)
+- **Events:** The `:retry` note names what failed, as in
+  `attempt 1 failed (OverloadedError 529)`. (#147)
+- **Sessions:** A session can hold a system message: a reminder Mistri wrote,
+  such as the list of deferred tools or an MCP server's instructions. A custom
+  provider receives it as a user message unless it answers `system_messages?`
+  with true. (#137, #143, #145)
+- **Sessions:** A session reads from its newest compaction on, and from the
+  store only what was appended since its last read. The built-in stores support
+  it. A custom store opts in with `load(id, from:)`, `settled?`, `size` and
+  `load(id, to:)`. (#82, #86, #93, #96)
+- **Sessions:** `approve` and `deny` raise `ConfigurationError` for a call that
+  was settled before the newest compaction, where they returned nil. A tool
+  call id is unique from the newest compaction on, not over the whole session.
+  (#93)
+- **Sessions:** A session's string id is fixed when the session is built.
+  Changing the string afterwards no longer redirects the session. (#87)
+- **Stores:** With `Mistri.locks` set, `run`, `resume`, `task` and `compact`
+  lease the session, and a second runner raises `SessionBusyError` before it
+  appends. `Agent.new(lease: false)` takes no lease. (#83, #91)
+- **Stores:** `Locks::RailsCache` raises `Mistri::Error` when a cache write
+  fails, where an outage read as a held lease. (#83)
+- **Stores:** The JSONL store raises `ArgumentError` for a session id outside
+  `[A-Za-z0-9_-]{1,249}`, where it rewrote the id and two ids could share a
+  file. (#76, #81)
+- **Stores:** The install generator creates the session table with one index.
+  An existing table is unaffected. (#85)
+- **Sub-agents:** `read_agent` reads a worker's log a page at a time, with
+  `offset` and `limit`. It showed the last 200 entries. (#107)
+- **Catalog:** Provider defaults are `claude-opus-5-5`, `gpt-6.1-sol` and
+  `gemini-3.8-flash`. They were `claude-opus-4-8`, `gpt-5.5` and
+  `gemini-2.5-flash`. (#78)
+- **Catalog:** Prices follow the vendors' current pages. `gpt-5.6-terra` and
+  `gpt-5.6-luna` cost less, `gpt-5.6-sol` holds its promotional price through
+  2026-11-30, and `claude-sonnet-5` no longer rises from September 2026, an
+  increase Anthropic cancelled. (#78, #155)
+- **OpenAI:** On OpenAI's own origin the system prompt is sent as a developer
+  message at the start of the input, which GPT-6.2 caches. Another origin still
+  receives `instructions`. (#155)
+- **Usage:** A `Usage` dumped with Marshal by this release is not read by an
+  earlier one. (#155)
+- **MCP:** A bridged tool call ends after 300 seconds. `timeout:` on
+  `MCP.tools` and `MCP.bridge` sets another number, or `nil` for none. (#153)
+- **MCP:** A bridged tool's description is cut at 4,096 characters.
+  `description_limit:` sets another number, or `nil` for none. (#153)
+- **MCP:** A server's instructions are appended to the conversation.
+  `instructions: false` on `MCP.tools` leaves them out, and a string sends the
+  host's own text in their place. (#134, #140)
+- **MCP:** `MCP.tools` returns one more tool, `read_resource`, for a server
+  that has resources. `resources: false` leaves it out. (#153)
+- **MCP:** `MCP.tools` leaves out a tool it cannot bridge, with a warning or a
+  call to its block, and keeps the rest of the server. It raised for the whole
+  list. (#104)
+- **MCP:** A bridged tool whose name a provider would refuse gets a safe name
+  that ends in a short hash. `MCP.local_name` returns it, and `MCP.bridge`
+  takes `name:`. (#103)
+- **MCP:** A key of `gates:` that names no tool of the server raises
+  `ConfigurationError`. It matched nothing, so the tool ran with no approval.
+  (#154)
+- **MCP:** An error names the MCP server: `the MCP server answered HTTP 400`
+  where it read `provider request failed`, and a 401 or 403 no longer reads as
+  a missing API key. Classes, `status` and `body` are unchanged. (#116, #153)
+- **MCP:** A list request that times out over HTTP raises `Mistri::MCP::Error`,
+  where it raised `Mistri::ProviderError`. `headers:` no longer takes
+  `Last-Event-ID`, `Mcp-Method` or `Mcp-Name`. (#153)
+- **MCP sign-in:** After a 403 that asks for more scope the client raises at
+  once, where it asked the token callable again. (#153)
+
+### Added
+
+- **Catalog:** `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`,
+  `gpt-6-sol`, `gpt-6-astra`, `gpt-6-luna`, `gemini-4-carbon`,
+  `gemini-4-argon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`,
+  `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `claude-fable-5-2`,
+  `claude-fable-5-1`, `claude-opus-5-5`, `claude-opus-5`, `claude-sonnet-5-5`
+  and `claude-haiku-5-5`, each with its window and prices.
+  (#57, #62, #78, #155)
+- **Gemini:** A Gemini 4 answer longer than the 65,536 tokens of one request is
+  continued in the same message, up to 32 requests. Input, thinking and output
+  share the window of a Gemini 4 model, so compaction starts at 978,944 tokens
+  there. (#155)
+- **Gemini:** The provider takes `max_tokens:`. (#155)
+- **Usage:** `Usage#context` and `Usage#context_tokens` give what sits in the
+  model's context after a turn that took more than one request. (#155)
+- **Events:** `:thinking_dropped` says that the API removed replayed thinking
+  or reasoning, on Anthropic and OpenAI. (#78, #155)
+- **Compaction:** `Compaction.new(threshold:)` starts a compaction at a number
+  of tokens or a share of the window. (#157)
+- **Compaction:** `Compaction.new(fallback:)` names a second summarizer that
+  gets one try when the session's provider cannot write a usable summary. (#65)
+- **Agent:** `context_usage` returns `estimated`, `threshold` and `remaining`,
+  and `context_usage(count: true)` asks the provider to count the next request.
+  (#157)
+- **Agent:** `compact(instructions:)` gives one summary a focus. (#157)
+- **Events:** The compaction events carry `reason`, `tokens_before`,
+  `tokens_after` and `duration`, and `status` says `:native` or `:own`. A
+  compaction entry stores its `"trigger"`, its `"duration"` and the `"usage"`
+  of its own requests. (#157)
+- **Providers:** `count_tokens(messages:, system:, tools:)` returns the
+  provider's own count of a request, on all three providers. A custom provider
+  may answer it, and `compacts?` and `summary_after_kept?` as well. (#157)
+- **Content:** `Content::Compaction` holds a provider's own summary: the block
+  as it came, and its text where it can be read. (#157)
+- **Sessions:** For a host that builds its own loop: `Session#context_level`,
+  `#tail_tokens`, `#compacted_at`, `#grown_since_compaction?`, `#checkpoint`
+  and `#open_from`, and `Compaction.level`, `.count`, `#ceiling` and
+  `#keep_within`. (#93, #157)
+- **Sub-agents:** A worker that runs inline takes its parent's `threshold:`
+  unless it has a `compaction:` of its own. A tool reads its agent's setting
+  from `context.compaction`. (#157)
+- **Sub-agents:** `Child#transcript` takes `from:` and `to:`, and `Child#size`
+  counts a worker's log. (#107)
+- **Tools:** Tools on demand. A tool marked `deferred: true`, or a whole MCP
+  server bridged with `deferred: true`, stays out of the prompt until the model
+  finds it with `tool_search`. A load keeps the prompt cache on Anthropic and
+  OpenAI, and a sub-agent pool may hold deferred tools. (#106 to #133)
+- **Agent:** `scratchpad:` saves the whole of a tool result over its limit,
+  where the model reads it in parts. `ToolContext#scratchpad` has `save_binary`
+  for bytes a tool cannot show. (#147, #153)
+- **Agent:** `sandbox:` adds `run_code`: JavaScript the model writes, run by
+  `Sandbox::QuickJS` on the optional `wasmtime` gem. The code reads and writes
+  the agent's documents and calls its tools. (#147, #150)
+- **Agent:** `files:` takes the host's workspace. Documents and the scratchpad
+  are one path space, and workers share it. (#147)
+- **Tools:** `grep` and `delete_file` are new document tools. A tool takes
+  `result_limit:` and `save_result:`, and reads the limit in force from
+  `context.result_limit`. (#147)
+- **Tools:** A tool schema may declare JSON Schema draft-07 as well as 2020-12.
+  (#105)
+- **Images:** `Content::Image#detected_mime_type` answers the type the bytes
+  show. (#151)
+- **MCP:** The client speaks the 2026-07-28 revision, and asks a server which
+  revisions it speaks before its first request. An older server gets the
+  handshake of 2025-11-25. (#153)
+- **MCP:** `Mistri::MCP::SDKClient` wraps a client of the official MCP Ruby
+  SDK. (#153)
+- **MCP:** `Client#read_resource` and `Client#resources?` read a server's
+  resources. (#153)
+- **MCP:** A client can be built from a stored listing. `Client#listing`
+  returns a server's tools and instructions for a host to store, and a client
+  built with `listing:` connects only when a tool is called. (#119)
+- **MCP:** `on_notification:` passes on each notification a server sends,
+  `progress: true` asks for progress, and `Client#state` and `Client#failure`
+  say whether a server can be used. (#153)
+- **MCP:** `instructions_as: :user`, `trust_hints: false`, `MCP.digest` and
+  `MCP.changes` give a host more say over what a server's text can do. (#153)
+- **MCP:** A stream that a server ended before its answer is asked for again
+  once, with `Last-Event-ID`. (#153)
+- **MCP sign-in:** `OAuth.complete(iss:)` checks the issuer of a callback.
+  `OAuth.start(client_metadata_url:)` uses a client ID metadata document,
+  `OAuth.discover` reads how a server signs in, and `OAuth.revoke` ends a
+  token. (#153)
+- **MCP sign-in:** `tolerant: true` accepts three common departures from the
+  spec, and `offline_access: true` adds that scope. Both are off by default.
+  (#153)
+- **MCP sign-in:** `OAuth::IssuerChanged`, `OAuth::TokenError` and
+  `OAuth::InvalidGrantError` are kinds of `Mistri::MCP::Error`.
+  `AuthenticationError#challenge` carries the `WWW-Authenticate` header, and a
+  token callable that takes `refused:` is given the token a server refused.
+  (#153)
+
+### Fixed
+
+- **Agent:** An empty completion after the model has answered ends the turn. It
+  was sent again up to three times. `result.text` and the new `result.said`
+  read what the model wrote. (#147)
+- **Images:** An image in base64 with line breaks, without padding or in the
+  URL-safe alphabet no longer gets every later request refused. (#152)
+- **Images:** An image that Anthropic or OpenAI does not take, such as a BMP,
+  an SVG or a JPEG labelled as a PNG, no longer ends the session. It is sent
+  with the type its bytes show, or as a line of text. (#151)
+- **Anthropic:** A changed system prompt, tool definition or context transform
+  no longer ends a session on current Claude models. The API is asked to drop
+  thinking it cannot verify. (#78)
+- **Anthropic:** A compaction no longer fails on a model that binds thinking to
+  the prefix, such as Fable 5.2. (#62, #78)
+- **Anthropic:** Text that is only whitespace is no longer sent, and a session
+  that stored some answers again. (#78)
+- **Anthropic:** A failed tool result that holds an image no longer ends the
+  request. (#148)
+- **OpenAI:** Tools are sent with `strict: false`. Left unset, the API made
+  each schema strict, and the model invented a value for every optional field.
+  (#78)
+- **OpenAI:** A stream failure keeps its code and message. A refusal under a
+  content policy fails at once, where it was retried. (#108)
+- **OpenAI:** A large tool list no longer ends every run. (#98)
+- **Gemini:** A skill the model loaded is also sent in the system instruction.
+  Gemini ignored it in a tool result about half the time. (#78)
+- **Gemini:** A turn that calls a tool no longer stores an empty text block.
+  (#155)
+- **Providers:** A request that a host ends early with `Timeout` no longer
+  leaves its bytes for the next request on the same connection. (#153)
+- **Compaction:** A compaction is no longer declined when the recent turns end
+  on a tool call with no recorded result. (#94)
+- **Skills:** `read_skill` marks an unknown skill name as a failed result.
+  (#78)
+- **Files:** Files are read as UTF-8 wherever the process runs, also in one
+  with no UTF-8 locale. (#97, #102)
+- **Files:** A fuzzy edit keeps the final line separator. (#61)
+- **Streaming:** A partial JSON preview drops an overflowing number without a
+  Ruby warning. (#78)
+- **Stores:** The JSONL store loads a session whose last line a crash left
+  partial. (#76)
+- **Stores:** The Active Record workspace no longer keeps a database connection
+  checked out. (#84)
+- **Stores:** A failed lease renewal warns and retries. It stopped renewing.
+  (#83)
+- **MCP:** A JSON-RPC error from a server no longer closes its connection.
+  (#153)
+- **MCP:** A call over Streamable HTTP returns when its answer arrives, keeps
+  its session after a failure, and applies `read_timeout` to each message.
+  `Client#close` ends the session with a DELETE. (#153)
+- **MCP:** A timeout no longer ends a stdio server. The call is cancelled and
+  the server is kept, with whatever it holds. (#153)
+- **MCP:** A stdio server's own requests are answered, ids it sends back as
+  strings are matched, a line that is not JSON is skipped, and a call to a
+  server that stopped reading ends at `read_timeout`. (#153)
+- **MCP:** A call that was never sent is reported as a tool that did not run,
+  and names the server. The result said it may have completed.
+  `Client#call_tool` raises an error tagged `MCP::NotSent` for it. (#122, #153)
+- **MCP:** An embedded resource with bytes is no longer dropped. (#153)
+- **MCP:** An answer that arrives as an SSE stream is no longer held to 20,001
+  JSON tokens. (#101)
+- **MCP sign-in:** With `client_secret_basic` the client id is sent only in the
+  Basic header. (#99)
+- **MCP sign-in:** A dynamic registration that returns a secret and names no
+  method is accepted. (#153)
+- **MCP sign-in:** The generated connection model locks its row for a token
+  refresh. Two processes that refreshed at once lost the sign-in. (#153)
+
+### Removed
+
+- **Catalog:** `gemini-2.5-pro` and `gemini-2.5-flash`, which Google retired. A
+  cost-budgeted agent that names one fails at construction. (#78)
+- **Compaction:** `Compaction::IMAGE_CHARS` and `Compactor::FORMAT`.
+  (#68, #157)
+- **Tools:** `Mistri::Tools.numbered_window` and
+  `Mistri::Tools::MAX_READ_CHARS`. (#147)
+
+### Security
+
+- **MCP:** A stdio server no longer inherits the host's environment, which
+  holds provider keys. It gets the client's `env:` and a fixed list of
+  variables that `docs/mcp.md` names. (#75, #79)
+- **Stores:** The JSONL store creates session files with mode 0600. (#76)
+- **Stores:** `Locks::RailsCache` warns when it is given a null cache store.
+  Such a store grants every lease, so two runs could write one session at once.
+  (#147)
 
 ## [0.7.0] - 2026-07-30
 

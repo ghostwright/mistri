@@ -108,6 +108,23 @@ provider's own counts.
 - Near the threshold a turn can begin with one request to the provider's count
   endpoint. It is free. It takes about 0.1 to 0.5 seconds on Anthropic and
   Google, and about 13 ms for each 1,000 tokens on OpenAI.
+- A compaction keeps no turn that the compaction before it kept, and at most
+  half of the room under its threshold. With a low `threshold:`, or with
+  compactions close together, it keeps less than `keep_recent:`.
+
+### A summary that is not complete is rejected
+
+A reply that is empty, cut short or calls a tool is no longer stored as the
+summary of a compaction.
+
+- `agent.compact` raises `Mistri::CompactionError` for it. An automatic
+  compaction keeps the context as it was and appends a `compaction_failed`
+  entry. After three such failures in a row the agent stops trying until a
+  compaction succeeds.
+- A provider class of your own returns `stop_reason: :stop`, text that is not
+  blank and no tool calls for a summary.
+- The summary request has its own output limit, `Compaction.new(max_tokens:)`,
+  16,384 by default. A chat limit of the host no longer cuts a summary.
 
 ### The cost of some models changed with the vendors' prices
 
@@ -116,6 +133,9 @@ provider's own counts.
   November 30, 2026, Pacific time.
 - `gemini-3.5-flash` is priced as `gemini-3.6-flash`, which is the model that
   answers it.
+- `claude-sonnet-5` keeps its rates. The catalog held an increase from
+  September 2026 that Anthropic cancelled, so a cost read since then was too
+  high.
 - A host with a cost budget on one of these models reaches it later.
 
 ### Gemini 4 compacts earlier than Gemini 3
@@ -253,6 +273,9 @@ The client now sends `server/discover` before its first request, and uses the
   `Mistri::ProviderError`. Both are a `Mistri::Error`.
 - The message of an HTTP error from an MCP server changed. A host that matched
   the text `provider request failed` matches the class or `status` instead.
+- A 401 or 403 from an MCP server is still a `Mistri::AuthenticationError`.
+  Its message now says that the MCP server did not authorize the request,
+  where it read "invalid or missing API key".
 - `headers:` no longer takes `Last-Event-ID`, `Mcp-Method` or `Mcp-Name`.
 - `read_timeout` is now the wait for one message. A call that takes longer
   than `read_timeout`, 120 seconds unless the host set another, on a server
@@ -423,6 +446,16 @@ unchanged.
   given, so it has to be one your provider takes.
 - `allow:`, `deny:` and `gates:` still go by the remote name.
 
+### `MCP.tools` leaves out a tool it cannot bridge
+
+A tool whose schema Mistri cannot validate, or whose name the server lists
+twice, is left out, and the rest of the server is bridged. Before,
+`MCP.tools` raised for the whole list.
+
+- The tool and the reason go to a warning, or to the block when you pass one.
+  Raise from the block to fail as before.
+- `MCP.bridge` still raises for the one definition it is given.
+
 ### A session can hold a system message
 
 An agent appends a system message with `reminder` set to the session when it
@@ -592,6 +625,8 @@ Only when `Mistri.locks` is set:
 - `Locks::RailsCache` on a null cache store, the Rails default in development
   and test, grants every lease, so two runs can write one session. Mistri now
   warns when it is given one. Give the adapter a real store there too.
+- `Locks::RailsCache` raises `Mistri::Error` when a cache write fails. Before,
+  an outage read as a lease that another runner held.
 
 ### The retry note names the failure
 
@@ -777,13 +812,6 @@ Nothing changes until you pass `sandbox:` to an agent.
   states it.
 - A child takes `sandbox:` as an agent option, on a `Runtime` too. Its code
   reaches only the tools and the documents the child was granted.
-
-### The token estimate after a Claude turn
-
-A tool result that follows a Claude turn is estimated at two characters a
-token. It was four. `Session#context_tokens`, `Agent#context_usage` and the
-compaction trigger read higher for such a session, so it compacts earlier.
-You do not need to change anything.
 
 ### Skills
 
