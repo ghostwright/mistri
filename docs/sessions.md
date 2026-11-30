@@ -576,7 +576,7 @@ read in parts. The first part gets the summary prompt, and each next part
 updates the summary so far, so nothing of the history is dropped. After a
 compaction that OpenAI sealed, the first part updates the text that OpenAI
 gives for its item. A part that the provider still refuses as too long is
-halved and asked again; a refused request bills nothing. A summary that went
+halved and asked again; a refused request reports no usage. A summary that went
 through several parts was rewritten that many times, and a small model can
 lose an early fact on the way.
 
