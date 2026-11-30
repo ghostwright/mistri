@@ -9,7 +9,7 @@ Upgrade a representative application and persisted session set in staging
 before production. Do not treat a passing bundle update as a session migration
 test.
 
-## Unreleased
+## From 0.7.x to 0.8.x
 
 Most hosts need no code change. Read the points that apply to you.
 
