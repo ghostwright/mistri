@@ -8,6 +8,8 @@ a host must do.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
 On Claude and GPT the provider now compacts a session itself, and the context
 level is the provider's own count. GPT-6.2 and Gemini 4 are supported. Tools
 can be loaded on demand, a large tool result stays out of the context, and an
@@ -1231,7 +1233,8 @@ do for each. The guides under `docs/` describe how each feature works.
 
 - Reserved the gem name.
 
-[Unreleased]: https://github.com/mcheemaa/mistri/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/mcheemaa/mistri/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/mcheemaa/mistri/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/mcheemaa/mistri/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/mcheemaa/mistri/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/mcheemaa/mistri/compare/v0.5.0...v0.6.0
