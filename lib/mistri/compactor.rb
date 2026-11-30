@@ -463,8 +463,8 @@ module Mistri
 
       # The text of the conversation, read in as many requests as it takes.
       # The parts are made by the estimate. A part the provider still refuses
-      # as too long is halved and asked again, and a refused request bills
-      # nothing. Each part after the first updates the summary so far, so
+      # as too long is halved and asked again, and a refused request reports
+      # no usage. Each part after the first updates the summary so far, so
       # nothing of the history is dropped. Returns each reply that was given.
       def read_in_parts(provider, settings, (head, previous, focus), room)
         overrides = request_overrides(provider, settings)

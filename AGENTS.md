@@ -50,6 +50,13 @@ fails the run, and so does a listed scenario that passes.
 Plain sentence case, atomic, present tense: "Add the streaming event union".
 No ticket references, no Co-Authored-By, no emojis.
 
+## Changelog
+
+One entry for each change a host can see, under Added, Changed, Fixed, Removed or Security.
+An entry is one to three lines: its area in bold, what a host now sees, and the pull request
+number. It compares with the last release, never with an earlier commit of the same release.
+How a feature works belongs in `docs/`. What a host must do belongs in `UPGRADING.md`.
+
 ## Releases
 
 Semver from 0.x: patch for fixes, minor for features. Prepare every release on main with
